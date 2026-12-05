@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FallbackVisualizer</title>
+<link rel="icon" href="/static/favicon.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <img src="/static/favicon.png" alt="" width="28" height="28">
+  <div class="brand">
+    <strong>FallbackVisualizer</strong>
+    <span>Artefacts from a FallbackMounter export</span>
+  </div>
+  <span id="health" class="health">connecting</span>
+</header>
+<p id="banner" class="banner" hidden></p>
+<div class="layout">
+  <aside>
+    <form id="new-case">
+      <h2>New case</h2>
+      <label>Name <input name="name" required maxlength="120" value="Export"></label>
+      <label>Export path <input name="export_path" id="export-path" required spellcheck="false"></label>
+      <p class="hint" id="evidence-hint"></p>
+      <button type="submit">Create and ingest</button>
+    </form>
+    <div id="case-list" class="case-list"></div>
+  </aside>
+  <nav id="tree" class="tree" aria-label="Artefact categories"></nav>
+  <main>
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Filter name, path, or hash" autocomplete="off">
+      <button id="ingest" type="button" disabled>Ingest</button>
+      <span id="summary"></span>
+    </div>
+    <div id="table" class="table-wrap"></div>
+    <section id="detail" class="detail" aria-live="polite"></section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
