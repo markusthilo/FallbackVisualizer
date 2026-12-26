@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FallbackProcessor</title>
+<link rel="icon" href="/static/favicon.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <img src="/static/favicon.png" alt="" width="28" height="28">
+  <div class="brand">
+    <strong>FallbackProcessor</strong>
+    <span>Create a case and process images into the case folder</span>
+  </div>
+  <span id="health" class="health">connecting</span>
+</header>
+<p id="banner" class="banner" hidden></p>
+<div class="layout process-layout">
+  <aside>
+    <form id="case-form">
+      <h2>Case</h2>
+      <label>Name <input id="case-name" type="text" maxlength="120" autocomplete="off"></label>
+      <button type="submit" id="case-save">Create case</button>
+      <p class="hint" id="case-status"></p>
+      <p class="hint">Hash sets: put MD5 or SHA1 lists in the case folder under <span class="mono">hashsets</span>.</p>
+    </form>
+    <form id="process-form">
+      <h2>Images</h2>
+      <p class="hint" id="evidence-hint"></p>
+      <div id="image-list"></div>
+      <label class="check"><input id="carving" type="checkbox" checked> Carve signatures</label>
+      <label>Jobs <input id="jobs" type="number" min="1" max="64" value="4"></label>
+      <button type="submit" id="process-start">Process selected partitions</button>
+      <p class="hint" id="process-status"></p>
+    </form>
+  </aside>
+  <main>
+    <section class="process-main">
+      <h2>Case folder</h2>
+      <p class="hint" id="work-hint"></p>
+      <div id="partition-list" class="case-list"></div>
+      <p class="hint" id="ready-hint" hidden>The case folder now holds the exports, module results, and a files/folder tree for each partition. Open it with <span class="mono">fallbackvis</span>. That builds the review database from the case folder and stops this processor.</p>
+    </section>
+  </main>
+</div>
+<script src="/static/process.js"></script>
+</body>
+</html>

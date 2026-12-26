@@ -53,6 +53,9 @@ int fv_module_main(int argc, char **argv, const fv_module *mod)
 {
     struct scan scan;
     const char *cmd;
+    const char *export_root = NULL;
+    const char *work_root = NULL;
+    int i;
 
     if (!mod || !mod->artefact_type || !mod->main_category || !mod->sub_category) {
         fprintf(stderr, "module is incomplete\n");
@@ -71,10 +74,21 @@ int fv_module_main(int argc, char **argv, const fv_module *mod)
         fputs("}\n", stdout);
         return 0;
     }
-    if (argc == 3 && strcmp(argv[1], "--export") == 0) {
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--export") == 0 && i + 1 < argc) {
+            export_root = argv[++i];
+        } else if (strcmp(argv[i], "--work") == 0 && i + 1 < argc) {
+            work_root = argv[++i];
+        } else {
+            export_root = NULL;
+            break;
+        }
+    }
+    if (export_root) {
         int n;
+        fv_work_set(work_root);
         if (mod->run) {
-            n = mod->run(argv[2], mod);
+            n = mod->run(export_root, mod);
             if (n < 0)
                 return 1;
         } else if (!mod->accept) {
@@ -83,15 +97,19 @@ int fv_module_main(int argc, char **argv, const fv_module *mod)
         } else {
             memset(&scan, 0, sizeof scan);
             scan.mod = mod;
-            if (fv_walk(argv[2], on_record, &scan) != 0) {
+            if (fv_walk(export_root, on_record, &scan) != 0) {
                 fprintf(stderr, "%s: %s\n", mod->artefact_type, fv_walk_error());
                 return 1;
             }
             n = scan.count;
         }
+        if (fv_work_failed()) {
+            fprintf(stderr, "%s: cannot write work folder\n", mod->artefact_type);
+            return 1;
+        }
         fprintf(stderr, "%s: %d\n", mod->artefact_type, n);
         return 0;
     }
-    fprintf(stderr, "usage: %s --info | --export DIRECTORY\n", cmd);
+    fprintf(stderr, "usage: %s --info | --export DIRECTORY [--work WORKDIR]\n", cmd);
     return 2;
 }

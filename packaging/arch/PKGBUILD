@@ -1,0 +1,49 @@
+# Maintainer: Markus Thilo <markus.thilo@proton.me>
+# AUR package: fallbackvisualizer-git
+# Publish when ready: ./packaging/arch/push-aur.sh
+# Dry run: ./packaging/arch/push-aur.sh --dry-run
+
+pkgname=fallbackvisualizer-git
+pkgver=0.1.0.r5.g90c2ae4
+pkgrel=1
+pkgdesc='Web review tool for forensic images'
+arch=('any')
+url='https://github.com/markusthilo/FallbackVisualizer'
+license=('GPL-3.0-or-later')
+depends=(
+	'podman'
+	'python'
+	'curl'
+	'bash'
+	'coreutils'
+)
+makedepends=('git' 'gcc' 'make' 'rust' 'gzip')
+optdepends=(
+	'sudo: rootful Podman for NBD image export'
+	'fallbackmounter: export logical data from forensic images'
+)
+provides=('fallbackvisualizer')
+conflicts=('fallbackvisualizer')
+source=("FallbackVisualizer::git+https://github.com/markusthilo/FallbackVisualizer.git")
+sha256sums=('SKIP')
+
+pkgver() {
+	cd FallbackVisualizer
+	local ver
+	ver=$(tr -d '[:space:]' < VERSION)
+	ver=${ver//_/.}
+	ver=${ver//-/.}
+	printf '%s.r%s.g%s' "$ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+	cd FallbackVisualizer
+	./make-bin.sh
+}
+
+package() {
+	cd FallbackVisualizer
+	DESTDIR="$pkgdir" PREFIX=/usr ./install-linux.sh
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+	install -Dm644 DISCLAIMER "$pkgdir/usr/share/licenses/$pkgname/DISCLAIMER"
+}

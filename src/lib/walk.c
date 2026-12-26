@@ -208,9 +208,100 @@ struct walk {
     int (*cb)(const fv_record *rec, void *user);
     void *user;
     int depth;
+    const char *volume;
+    const char *meta_name;
+    const char *content_name;
+    int carved;
 };
 
-static int fill_common_paths(fv_record *rec, const char *export_root, const char *volume, const char *rel)
+static int is_hex32(const char *s)
+{
+    int i;
+
+    if (!s)
+        return 0;
+    for (i = 0; i < 32; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            return 0;
+    }
+    return 1;
+}
+
+static int leaf_carved(const char *leaf)
+{
+    size_t n;
+
+    if (!leaf)
+        return 0;
+    if (strcmp(leaf, "carved") == 0)
+        return 1;
+    n = strlen(leaf);
+    return n > 7 && strcmp(leaf + n - 7, "_carved") == 0;
+}
+
+/* Accept meta-p2, <md5>_meta_p2, and span_meta_p2. */
+static int detect_pair(const char *name, char *volume, size_t vlen, char *meta, size_t mlen, char *content,
+                       size_t clen, int *carved)
+{
+    const char *leaf = NULL;
+
+    if (!name || !name[0])
+        return 0;
+    if (strncmp(name, "meta-", 5) == 0 && name[5]) {
+        leaf = name + 5;
+        if (snprintf(content, clen, "content-%s", leaf) >= (int)clen)
+            return 0;
+    } else if (is_hex32(name) && strncmp(name + 32, "_meta_", 6) == 0 && name[38]) {
+        leaf = name + 38;
+        if (snprintf(content, clen, "%.32s_content_%s", name, leaf) >= (int)clen)
+            return 0;
+    } else if (strncmp(name, "span_meta_", 10) == 0 && name[10]) {
+        leaf = name + 10;
+        if (snprintf(content, clen, "span_content_%s", leaf) >= (int)clen)
+            return 0;
+    } else {
+        return 0;
+    }
+    if (snprintf(volume, vlen, "%s", leaf) >= (int)vlen)
+        return 0;
+    if (snprintf(meta, mlen, "%s", name) >= (int)mlen)
+        return 0;
+    *carved = leaf_carved(leaf);
+    return 1;
+}
+
+int fv_export_pair(const char *export_root, const char *volume, char *meta, size_t mlen, char *content, size_t clen)
+{
+    struct name_list names;
+    size_t i;
+    int found = 0;
+
+    if (!export_root || !volume || !meta || !content)
+        return -1;
+    if (list_dir(export_root, &names) != 0)
+        return -1;
+    for (i = 0; i < names.n; i++) {
+        char v[256];
+        char m[256];
+        char c[256];
+        int carved = 0;
+        if (!detect_pair(names.v[i], v, sizeof v, m, sizeof m, c, sizeof c, &carved))
+            continue;
+        if (strcmp(v, volume) != 0)
+            continue;
+        if (snprintf(meta, mlen, "%s", m) >= (int)mlen || snprintf(content, clen, "%s", c) >= (int)clen) {
+            name_free(&names);
+            return -1;
+        }
+        found = 1;
+        break;
+    }
+    name_free(&names);
+    return found ? 0 : -1;
+}
+
+static int fill_common_paths(fv_record *rec, const struct walk *w, const char *rel)
 {
     char meta[4096];
     char content[4096];
@@ -220,15 +311,15 @@ static int fill_common_paths(fv_record *rec, const char *export_root, const char
     int n;
 
     if (rel[0])
-        n = snprintf(meta, sizeof meta, "meta-%s/%s", volume, rel);
+        n = snprintf(meta, sizeof meta, "%s/%s", w->meta_name, rel);
     else
-        n = snprintf(meta, sizeof meta, "meta-%s", volume);
+        n = snprintf(meta, sizeof meta, "%s", w->meta_name);
     if (n < 0 || (size_t)n >= sizeof meta)
         return -1;
     if (rel[0])
-        n = snprintf(content, sizeof content, "content-%s/%s", volume, rel);
+        n = snprintf(content, sizeof content, "%s/%s", w->content_name, rel);
     else
-        n = snprintf(content, sizeof content, "content-%s", volume);
+        n = snprintf(content, sizeof content, "%s", w->content_name);
     if (n < 0 || (size_t)n >= sizeof content)
         return -1;
     if (rel[0]) {
@@ -239,12 +330,12 @@ static int fill_common_paths(fv_record *rec, const char *export_root, const char
     }
     rec->meta_path = fv_strdup(meta);
     rec->content_path = fv_strdup(content);
-    rec->export_root = export_root;
+    rec->export_root = w->export_root;
     if (!rec->source_path)
         rec->source_path = fv_strdup(source);
     if (!rec->meta_path || !rec->content_path || !rec->source_path)
         return -1;
-    if (join2(abs_content, sizeof abs_content, export_root, content) != 0)
+    if (join2(abs_content, sizeof abs_content, w->export_root, content) != 0)
         return -1;
     if (lstat(abs_content, &st) == 0 && S_ISREG(st.st_mode))
         rec->abs_content = fv_strdup(abs_content);
@@ -265,9 +356,9 @@ static int emit_record(struct walk *w, fv_record *rec)
     return 0;
 }
 
-static int walk_dir(struct walk *w, const char *volume, int carved_volume, const char *rel);
+static int walk_dir(struct walk *w, const char *rel);
 
-static int handle_file(struct walk *w, const char *volume, int carved_volume, const char *rel, const char *name)
+static int handle_file(struct walk *w, const char *rel, const char *name)
 {
     char full[4096];
     char *text = NULL;
@@ -281,7 +372,7 @@ static int handle_file(struct walk *w, const char *volume, int carved_volume, co
     int rc = 0;
 
     memset(&rec, 0, sizeof rec);
-    if (snprintf(full, sizeof full, "%s/meta-%s%s%s", w->export_root, volume, rel[0] ? "/" : "", rel) >=
+    if (snprintf(full, sizeof full, "%s/%s%s%s", w->export_root, w->meta_name, rel[0] ? "/" : "", rel) >=
         (int)sizeof full) {
         set_err("path too long");
         return -1;
@@ -294,7 +385,7 @@ static int handle_file(struct walk *w, const char *volume, int carved_volume, co
     json = fv_json_parse(text, len);
     free(text);
     if (!json) {
-        fprintf(stderr, "skip meta-%s/%s: %s\n", volume, rel, fv_json_error());
+        fprintf(stderr, "skip %s/%s: %s\n", w->meta_name, rel, fv_json_error());
         return 0;
     }
     rec.volume = NULL;
@@ -319,25 +410,25 @@ static int handle_file(struct walk *w, const char *volume, int carved_volume, co
         take_i64(json, "ctime", &rec.ctime, &rec.has_ctime) < 0 ||
         take_i64(json, "offset", &rec.offset, &rec.has_offset) < 0 ||
         take_i64(json, "length", &rec.length, &rec.has_length) < 0) {
-        fprintf(stderr, "skip meta-%s/%s: unexpected number\n", volume, rel);
+        fprintf(stderr, "skip %s/%s: unexpected number\n", w->meta_name, rel);
         goto done;
     }
     if (!rec.volume || !rec.volume[0]) {
         free((void *)rec.volume);
-        rec.volume = fv_strdup(volume);
+        rec.volume = fv_strdup(w->volume);
     }
     rec.source_path = path_s;
     path_s = NULL;
     rec.name = name_s ? name_s : fv_strdup(name);
     name_s = NULL;
-    rec.carved = carved_volume || rec.puid != NULL;
+    rec.carved = w->carved || rec.puid != NULL;
     if (type_s)
         rec.type = type_s;
     else if (rec.carved)
         rec.type = fv_strdup("file");
     type_s = NULL;
     if (!rec.volume || !rec.name || !rec.type) {
-        fprintf(stderr, "skip meta-%s/%s: metadata has no type\n", volume, rel);
+        fprintf(stderr, "skip %s/%s: metadata has no type\n", w->meta_name, rel);
         goto done;
     }
     fs = fv_json_object_get(json, "filesystem");
@@ -359,7 +450,7 @@ static int handle_file(struct walk *w, const char *volume, int carved_volume, co
         if (fstype)
             rec.fstype = fv_strdup(fstype);
     }
-    if (fill_common_paths(&rec, w->export_root, volume, rel) != 0) {
+    if (fill_common_paths(&rec, w, rel) != 0) {
         set_err("path too long");
         rc = -1;
         goto done;
@@ -377,7 +468,7 @@ done:
     return rc;
 }
 
-static int walk_dir(struct walk *w, const char *volume, int carved_volume, const char *rel)
+static int walk_dir(struct walk *w, const char *rel)
 {
     char dirpath[4096];
     struct name_list names;
@@ -388,7 +479,7 @@ static int walk_dir(struct walk *w, const char *volume, int carved_volume, const
         set_err("export tree is too deep");
         return -1;
     }
-    if (snprintf(dirpath, sizeof dirpath, "%s/meta-%s%s%s", w->export_root, volume, rel[0] ? "/" : "", rel) >=
+    if (snprintf(dirpath, sizeof dirpath, "%s/%s%s%s", w->export_root, w->meta_name, rel[0] ? "/" : "", rel) >=
         (int)sizeof dirpath) {
         set_err("path too long");
         return -1;
@@ -424,12 +515,11 @@ static int walk_dir(struct walk *w, const char *volume, int carved_volume, const
         if (S_ISDIR(st.st_mode)) {
             fv_record rec;
             memset(&rec, 0, sizeof rec);
-            rec.volume = fv_strdup(volume);
+            rec.volume = fv_strdup(w->volume);
             rec.name = fv_strdup(name);
             rec.type = fv_strdup("directory");
-            rec.carved = carved_volume;
-            if (!rec.volume || !rec.name || !rec.type ||
-                fill_common_paths(&rec, w->export_root, volume, child) != 0) {
+            rec.carved = w->carved;
+            if (!rec.volume || !rec.name || !rec.type || fill_common_paths(&rec, w, child) != 0) {
                 rec_clear(&rec);
                 set_err("out of memory");
                 rc = -1;
@@ -440,12 +530,12 @@ static int walk_dir(struct walk *w, const char *volume, int carved_volume, const
                 break;
             }
             w->depth++;
-            rc = walk_dir(w, volume, carved_volume, child);
+            rc = walk_dir(w, child);
             w->depth--;
             if (rc != 0)
                 break;
         } else if (S_ISREG(st.st_mode)) {
-            rc = handle_file(w, volume, carved_volume, child, name);
+            rc = handle_file(w, child, name);
             if (rc != 0)
                 break;
         }
@@ -478,10 +568,13 @@ int fv_walk(const char *export_root, int (*cb)(const fv_record *rec, void *user)
         char full[4096];
         struct stat st;
         const char *name = names.v[i];
-        const char *volume;
-        int carved;
+        char volume[256];
+        char meta_name[256];
+        char content_name[256];
+        int carved = 0;
 
-        if (strncmp(name, "meta-", 5) != 0 || name[5] == '\0')
+        if (!detect_pair(name, volume, sizeof volume, meta_name, sizeof meta_name, content_name,
+                         sizeof content_name, &carved))
             continue;
         if (snprintf(full, sizeof full, "%s/%s", export_root, name) >= (int)sizeof full) {
             name_free(&names);
@@ -490,17 +583,19 @@ int fv_walk(const char *export_root, int (*cb)(const fv_record *rec, void *user)
         }
         if (lstat(full, &st) != 0 || !S_ISDIR(st.st_mode))
             continue;
-        volume = name + 5;
-        carved = strcmp(volume, "carved") == 0;
+        w.volume = volume;
+        w.meta_name = meta_name;
+        w.content_name = content_name;
+        w.carved = carved;
         saw = 1;
-        if (walk_dir(&w, volume, carved, "") != 0) {
+        if (walk_dir(&w, "") != 0) {
             name_free(&names);
             return -1;
         }
     }
     name_free(&names);
     if (!saw) {
-        set_err("not a FallbackMounter export (no meta-* directory)");
+        set_err("not a FallbackMounter export (no meta directory)");
         return -1;
     }
     return 0;

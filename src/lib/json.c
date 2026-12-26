@@ -546,6 +546,33 @@ int fv_json_is_object(const fv_json *j)
     return j && j->type == FVJ_OBJ;
 }
 
+int fv_json_is_array(const fv_json *j)
+{
+    return j && j->type == FVJ_ARR;
+}
+
+int fv_json_bool(const fv_json *j, int *out)
+{
+    if (!j || j->type != FVJ_BOOL || !out)
+        return 0;
+    *out = j->bool_val;
+    return 1;
+}
+
+size_t fv_json_array_len(const fv_json *j)
+{
+    if (!j || j->type != FVJ_ARR)
+        return 0;
+    return j->ni;
+}
+
+const fv_json *fv_json_array_get(const fv_json *j, size_t i)
+{
+    if (!j || j->type != FVJ_ARR || i >= j->ni)
+        return NULL;
+    return j->items[i];
+}
+
 const char *fv_json_string(const fv_json *j)
 {
     if (!j || j->type != FVJ_STR)

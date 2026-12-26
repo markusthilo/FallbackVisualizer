@@ -5,9 +5,16 @@ CREATE TABLE IF NOT EXISTS cases (
     id          BIGSERIAL PRIMARY KEY,
     name        TEXT NOT NULL,
     export_path TEXT NOT NULL,
+    work_path   TEXT,
+    source_path TEXT,
+    source_kind TEXT NOT NULL DEFAULT 'export',
     status      TEXT NOT NULL DEFAULT 'new',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS work_path TEXT;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS source_path TEXT;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS source_kind TEXT NOT NULL DEFAULT 'export';
 
 CREATE TABLE IF NOT EXISTS modules (
     id              BIGSERIAL PRIMARY KEY,
@@ -45,8 +52,38 @@ CREATE TABLE IF NOT EXISTS artefacts (
     md5             TEXT,
     sha1            TEXT,
     mtime           BIGINT,
-    attributes      JSONB NOT NULL DEFAULT '{}'::jsonb
+    attributes      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    work_path       TEXT
 );
+
+ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS work_path TEXT;
+ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS partition TEXT;
+ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS preview_text TEXT;
+
+CREATE INDEX IF NOT EXISTS artefacts_partition
+    ON artefacts (case_id, partition);
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id          BIGSERIAL PRIMARY KEY,
+    case_id     BIGINT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    artefact_id BIGINT NOT NULL REFERENCES artefacts(id) ON DELETE CASCADE,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (case_id, artefact_id)
+);
+
+CREATE TABLE IF NOT EXISTS tags (
+    id          BIGSERIAL PRIMARY KEY,
+    case_id     BIGINT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    artefact_id BIGINT NOT NULL REFERENCES artefacts(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    comment     TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (case_id, artefact_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS tags_case_name
+    ON tags (case_id, name);
 
 CREATE INDEX IF NOT EXISTS artefacts_tree
     ON artefacts (case_id, main_category, sub_category, artefact_type);

@@ -157,8 +157,10 @@ static int run(const char *export_root, const fv_module *mod)
             memcpy(joined + used, t->types[j].name, len + 1);
             used += len;
         }
-        snprintf(meta, sizeof meta, "meta-%s", t->volume);
-        snprintf(content, sizeof content, "content-%s", t->volume);
+        if (fv_export_pair(export_root, t->volume, meta, sizeof meta, content, sizeof content) != 0) {
+            snprintf(meta, sizeof meta, "meta-%s", t->volume);
+            snprintf(content, sizeof content, "content-%s", t->volume);
+        }
         memset(&rec, 0, sizeof rec);
         rec.volume = t->volume;
         rec.name = t->volume;

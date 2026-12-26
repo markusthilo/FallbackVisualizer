@@ -1,0 +1,123 @@
+DISCLAIMER
+FallbackVisualizer
+Copyright (c) 2026 Markus Thilo
+GNU General Public License, version 3 or later (see LICENSE)
+
+This text is meant to be enforceable to the extent allowed in the
+United States and in the European Union (and, where it still applies,
+the United Kingdom). Mandatory local law prevails if it conflicts
+with this text. This is not legal advice.
+
+1. Acceptance
+
+By downloading, installing, copying, running, or otherwise using this
+software, you accept this disclaimer and the GNU General Public License,
+version 3 or later. If you do not accept them, do not use the software.
+
+2. Status
+
+This software is under constant development. Since the source data can
+have diverse structures and data formats are constantly evolving, it is
+never possible to guarantee the completeness of the results. Well-founded
+statements—especially those intended to hold up in court—always require
+the expertise of the software user and, where necessary, verification
+using other software products.
+
+3. No warranty (United States)
+
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY
+OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+TITLE, NON-INFRINGEMENT, QUIET ENJOYMENT, AND ANY WARRANTY ARISING
+FROM COURSE OF DEALING OR USAGE OF TRADE. You use the software at
+your own risk.
+
+4. Limitation of liability (United States)
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE AUTHOR AND
+COPYRIGHT HOLDERS SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL,
+SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES, OR FOR LOSS
+OF DATA, LOSS OF PROFITS, LOSS OF BUSINESS, LOSS OF GOODWILL,
+BUSINESS INTERRUPTION, COST OF SUBSTITUTE GOODS OR SERVICES, FAILURE
+OF DIGITAL EVIDENCE, OR CLAIMS BY THIRD PARTIES, WHETHER IN CONTRACT,
+TORT (INCLUDING NEGLIGENCE), STRICT LIABILITY, OR OTHERWISE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+THE TOTAL LIABILITY OF THE AUTHOR AND COPYRIGHT HOLDERS FOR ALL
+CLAIMS ARISING OUT OF OR RELATING TO THE SOFTWARE SHALL NOT EXCEED
+THE AMOUNT YOU PAID FOR THE SOFTWARE. If you paid nothing, that
+amount is zero.
+
+5. European Union and United Kingdom
+
+Nothing in this disclaimer excludes or limits liability that cannot
+be excluded or limited under mandatory law, including:
+
+  - liability for intent or gross negligence;
+  - liability for death or personal injury caused by negligence;
+  - liability under applicable product-liability law, including
+    Council Directive 85/374/EEC and Regulation (EU) 2024/2853
+    where they apply;
+  - rights of consumers that cannot be waived.
+
+Where liability may lawfully be limited, it is limited to foreseeable
+damages typical for software of this kind, except in cases of intent
+or gross negligence.
+
+6. Forensic use
+
+This software is a fallback tool to process forensic images into a
+case folder and to review that case in a browser. It is not:
+
+  - a substitute for a validated forensic laboratory process or
+    standard operating procedure;
+  - a hardware write-blocker;
+  - a representation that a hash, artefact, preview, or observation
+    will be admitted as evidence;
+  - legal, forensic, or expert-witness advice.
+
+You must independently validate the tools for your purpose, keep
+chain of custody, and follow the rules of evidence and professional
+standards that apply to you. Optional programs this software may
+call, including FallbackMounter, Podman, and filesystem tools, are
+not part of this software and are not covered by this disclaimer.
+
+7. Lawful use and personal data
+
+You may use this software only as permitted by law. You are solely
+responsible for having authority to access, process, or review any
+device, image, file, or data, and for compliance with criminal,
+civil, employment, privacy, and data-protection law. That includes,
+without limitation, unauthorized-access offences in the United
+States and equivalent offences in EU, EEA, and UK law, and
+Regulation (EU) 2016/679 (GDPR) where personal data are processed.
+
+If you process media that contain personal data, you (not the author)
+are the controller or processor as those roles apply. The author
+does not receive or process the contents of your sources or cases.
+
+8. Data loss
+
+Processing, export, and container mounts can destroy or alter data
+if a component does not stay read-only or if the wrong source or
+case folder is selected. Work only on authorized media, and use a
+hardware write-blocker when your process requires one. The author
+is not responsible for any loss or alteration of data.
+
+9. No professional relationship
+
+Use of this software does not create an attorney-client, expert, or
+other professional relationship with the author.
+
+10. License, severability, and prevailing law
+
+The GNU General Public License, version 3 or later, and this disclaimer
+are the complete terms for the software, except for rights you have
+that cannot be waived. If a court finds any part unenforceable, the
+rest remains in force. Mandatory local law prevails over this text
+where they conflict.
+
+11. Contact
+
+Markus Thilo <markus.thilo@proton.me>
+https://github.com/markusthilo/FallbackVisualizer

@@ -12,27 +12,28 @@
   <img src="/static/favicon.png" alt="" width="28" height="28">
   <div class="brand">
     <strong>FallbackVisualizer</strong>
-    <span>Artefacts from a FallbackMounter export</span>
+    <span>Shared review of a FallbackMounter export</span>
   </div>
   <span id="health" class="health">connecting</span>
 </header>
 <p id="banner" class="banner" hidden></p>
 <div class="layout">
   <aside>
-    <form id="new-case">
-      <h2>New case</h2>
-      <label>Name <input name="name" required maxlength="120" value="Export"></label>
-      <label>Export path <input name="export_path" id="export-path" required spellcheck="false"></label>
-      <p class="hint" id="evidence-hint"></p>
-      <button type="submit">Create and ingest</button>
-    </form>
+    <div id="summary-panel" class="case-list"></div>
+    <div id="assembly" class="case-list"></div>
     <div id="case-list" class="case-list"></div>
+    <div id="tag-list" class="bookmark-list"></div>
+    <div id="bookmark-list" class="bookmark-list"></div>
   </aside>
   <nav id="tree" class="tree" aria-label="Artefact categories"></nav>
   <main>
     <div class="toolbar">
-      <input id="q" type="search" placeholder="Filter name, path, or hash" autocomplete="off">
-      <button id="ingest" type="button" disabled>Ingest</button>
+      <input id="q" type="search" placeholder="Search name, path, hash, or extracted text" autocomplete="off">
+      <button id="view-table" type="button" class="quiet">Table</button>
+      <button id="view-gallery" type="button" class="quiet">Gallery</button>
+      <button id="view-timeline" type="button" class="quiet">Timeline</button>
+      <button id="view-files" type="button" class="quiet">Files</button>
+      <a id="report" class="quiet-link" href="#" target="_blank" rel="noopener">Report</a>
       <span id="summary"></span>
     </div>
     <div id="table" class="table-wrap"></div>

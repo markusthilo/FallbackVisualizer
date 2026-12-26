@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Start the processing UI and mount image folders plus one case folder.
+set -euo pipefail
+
+PROG=fallbackproc
+
+usage() {
+    cat <<'EOF'
+Usage:
+  fallbackproc [-p PORT] -i IMAGE_FOLDER [-i IMAGE_FOLDER ...] CASE_FOLDER
+  fallbackproc --stop [-p PORT]
+  fallbackproc -h | --help
+
+  -p, --port PORT         host port for the web UI (default 8080)
+  -i, --image IMAGE_FOLDER
+                          folder with EWF/E01 images at the first or second level
+                          (repeat for more than one folder)
+  -h, --help              show this help and exit
+  CASE_FOLDER             one writable folder for this case
+
+Image folders are mounted read-only. The case folder is mounted at /work.
+The web UI creates the case and processes the selected images into that folder.
+EOF
+}
+
+for arg in "$@"; do
+    case $arg in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+    esac
+done
+
+HERE=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+while [ -L "${BASH_SOURCE[0]}" ]; do
+    src=${BASH_SOURCE[0]}
+    dir=$(CDPATH= cd -- "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    [[ $src != /* ]] && src=$dir/$src
+    HERE=$(CDPATH= cd -- "$(dirname "$src")" && pwd)
+    break
+done
+if [ -f "$HERE/scripts/fallback-common.sh" ]; then
+    # shellcheck source=scripts/fallback-common.sh
+    . "$HERE/scripts/fallback-common.sh"
+elif [ -f "$HERE/../scripts/fallback-common.sh" ]; then
+    # shellcheck source=scripts/fallback-common.sh
+    . "$HERE/../scripts/fallback-common.sh"
+elif [ -f "$HERE/../share/fallbackvisualizer/fallback-common.sh" ]; then
+    . "$HERE/../share/fallbackvisualizer/fallback-common.sh"
+else
+    printf 'fallbackproc: cannot find fallback-common.sh\n' >&2
+    exit 1
+fi
+
+PORT=8080
+STOP=0
+IMAGES=()
+CASE=
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --stop)
+            STOP=1
+            shift
+            ;;
+        -p|--port)
+            [ $# -ge 2 ] || die "missing value for $1"
+            parse_port "$2"
+            shift 2
+            ;;
+        --port=*)
+            parse_port "${1#--port=}"
+            shift
+            ;;
+        -p*)
+            parse_port "${1#-p}"
+            shift
+            ;;
+        -i|--image)
+            [ $# -ge 2 ] || die "missing value for $1"
+            IMAGES+=("$2")
+            shift 2
+            ;;
+        --image=*)
+            IMAGES+=("${1#--image=}")
+            shift
+            ;;
+        -i*)
+            IMAGES+=("${1#-i}")
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option $1"
+            ;;
+        *)
+            [ -z "$CASE" ] || die "only one case folder is allowed"
+            CASE=$1
+            shift
+            ;;
+    esac
+done
+
+parse_port "$PORT"
+setup_runtime
+
+if [ "$STOP" -eq 1 ]; then
+    stop_container
+    exit 0
+fi
+
+[ ${#IMAGES[@]} -ge 1 ] || die "give at least one image folder with -i or --image"
+[ -n "$CASE" ] || die "give one case folder"
+
+RESOLVED_IMAGES=()
+for folder in "${IMAGES[@]}"; do
+    [ -d "$folder" ] || die "image folder not found: $folder"
+    folder=$(CDPATH= cd -- "$folder" && pwd)
+    folder_has_ewf "$folder" || die "no EWF/E01 image at the first or second level of $folder"
+    RESOLVED_IMAGES+=("$folder")
+done
+
+if [ -e "$CASE" ] && [ ! -d "$CASE" ]; then
+    die "case path is not a folder: $CASE"
+fi
+mkdir -p "$CASE"
+CASE=$(CDPATH= cd -- "$CASE" && pwd)
+mkdir -p "$CASE/hashsets"
+
+ensure_image
+"${PODMAN[@]}" rm -f "$NAME" >/dev/null 2>&1 || true
+
+MOUNTS=()
+LABELS=()
+USED=
+idx=0
+for folder in "${RESOLVED_IMAGES[@]}"; do
+    mount=$(safe_name "$(basename "$folder")")
+    if [[ " $USED " == *" $mount "* ]]; then
+        mount=${mount}_$idx
+    fi
+    USED="$USED $mount"
+    MOUNTS+=(-v "$folder:/images/$mount:ro")
+    LABELS+=("$mount=$folder")
+    idx=$((idx + 1))
+done
+
+python3 - "$CASE/session.json" "$PORT" "$CASE" "${LABELS[@]}" <<'PY'
+import json, sys
+path, port, case = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+images = []
+for item in sys.argv[4:]:
+    mount, host = item.split("=", 1)
+    images.append({"mount": mount, "host": host, "container": "/images/" + mount})
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"mode": "process", "port": port, "case": case, "images": images}, handle, indent=2)
+    handle.write("\n")
+PY
+
+RUN=(
+    --rm -d --name "$NAME" --privileged
+    -p "$PORT:8080"
+    -v /dev:/dev
+    -v /lib/modules:/lib/modules:ro
+    -v "$CASE:/work"
+    "${MOUNTS[@]}"
+    -e "FV_MODE=process"
+    -e "FV_IMAGE_ROOT=/images"
+    -e "FV_WORK_ROOT=/work"
+    -e "FV_CASE_NAME=$(basename "$CASE")"
+    -e "FV_HTTP_PORT=8080"
+    -v "$(pg_volume):/var/lib/fallbackvisualizer/pgdata"
+)
+
+MOUNTER=${FV_MOUNTER:-/usr/bin/fallbackmounter}
+if [ -x "$MOUNTER" ]; then
+    RUN+=(-v "$MOUNTER:/usr/bin/fallbackmounter:ro")
+fi
+if [ -f /usr/share/fallbackmounter/pronom-binary-signature.xml ]; then
+    RUN+=(-v /usr/share/fallbackmounter:/usr/share/fallbackmounter:ro)
+fi
+if [ -x /usr/bin/dislocker-fuse ]; then
+    RUN+=(-v /usr/bin/dislocker-fuse:/usr/bin/dislocker-fuse:ro)
+    RUN+=(-v /usr/bin/dislocker-fuse:/usr/bin/dislocker:ro)
+elif [ -x /usr/bin/dislocker ]; then
+    RUN+=(-v /usr/bin/dislocker:/usr/bin/dislocker:ro)
+fi
+if [ -e /usr/lib/libdislocker.so.0.7.2 ]; then
+    RUN+=(-v /usr/lib/libdislocker.so.0.7.2:/usr/lib/libdislocker.so.0.7.2:ro)
+    RUN+=(-v /usr/lib/libdislocker.so.0.7.2:/usr/lib/libdislocker.so.0.7:ro)
+elif [ -e /usr/lib/libdislocker.so.0.7 ]; then
+    RUN+=(-v /usr/lib/libdislocker.so.0.7:/usr/lib/libdislocker.so.0.7:ro)
+fi
+if [ -e /usr/lib/libmbedcrypto.so.3.6.8 ]; then
+    RUN+=(-v /usr/lib/libmbedcrypto.so.3.6.8:/usr/lib/libmbedcrypto.so.3.6.8:ro)
+    RUN+=(-v /usr/lib/libmbedcrypto.so.3.6.8:/usr/lib/libmbedcrypto.so.16:ro)
+elif [ -e /usr/lib/libmbedcrypto.so.16 ]; then
+    RUN+=(-v /usr/lib/libmbedcrypto.so.16:/usr/lib/libmbedcrypto.so.16:ro)
+fi
+
+if [ "$(id -u)" -ne 0 ] && [ "${PODMAN[0]}" != sudo ]; then
+    printf 'fallbackproc: starting rootless Podman. Image export needs NBD devices; if processing fails, re-run as root or with passwordless sudo podman.\n' >&2
+fi
+
+"${PODMAN[@]}" run "${RUN[@]}" "$IMAGE" >/dev/null
+wait_ready "FallbackProcessor"

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Start the review UI for one processed case folder.
+set -euo pipefail
+
+PROG=fallbackvis
+
+usage() {
+    cat <<'EOF'
+Usage:
+  fallbackvis [-p PORT] CASE_FOLDER
+  fallbackvis --stop [-p PORT]
+  fallbackvis -h | --help
+
+  -p, --port PORT    host port for the web UI (default 8080)
+  -h, --help         show this help and exit
+  CASE_FOLDER        one processed case folder
+
+The case folder is mounted at /work. Image folders are not mounted.
+The case must already contain the exports, module results, and per-partition
+files/folder trees written by fallbackproc. On start, fallbackvis builds the
+review database from those case files.
+When processing of that case has finished, fallbackvis runs fallbackproc --stop
+for the processor that is still serving the same case folder.
+EOF
+}
+
+for arg in "$@"; do
+    case $arg in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+    esac
+done
+
+HERE=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+while [ -L "${BASH_SOURCE[0]}" ]; do
+    src=${BASH_SOURCE[0]}
+    dir=$(CDPATH= cd -- "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    [[ $src != /* ]] && src=$dir/$src
+    HERE=$(CDPATH= cd -- "$(dirname "$src")" && pwd)
+    break
+done
+if [ -f "$HERE/scripts/fallback-common.sh" ]; then
+    # shellcheck source=scripts/fallback-common.sh
+    . "$HERE/scripts/fallback-common.sh"
+elif [ -f "$HERE/../scripts/fallback-common.sh" ]; then
+    # shellcheck source=scripts/fallback-common.sh
+    . "$HERE/../scripts/fallback-common.sh"
+elif [ -f "$HERE/../share/fallbackvisualizer/fallback-common.sh" ]; then
+    . "$HERE/../share/fallbackvisualizer/fallback-common.sh"
+else
+    printf 'fallbackvis: cannot find fallback-common.sh\n' >&2
+    exit 1
+fi
+
+PORT=8080
+STOP=0
+CASE=
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --stop)
+            STOP=1
+            shift
+            ;;
+        -p|--port)
+            [ $# -ge 2 ] || die "missing value for $1"
+            parse_port "$2"
+            shift 2
+            ;;
+        --port=*)
+            parse_port "${1#--port=}"
+            shift
+            ;;
+        -p*)
+            parse_port "${1#-p}"
+            shift
+            ;;
+        -i|--image|--image=*)
+            die "image folders belong to fallbackproc"
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option $1"
+            ;;
+        *)
+            [ -z "$CASE" ] || die "only one case folder is allowed"
+            CASE=$1
+            shift
+            ;;
+    esac
+done
+
+parse_port "$PORT"
+setup_runtime
+
+if [ "$STOP" -eq 1 ]; then
+    stop_container
+    exit 0
+fi
+
+[ -n "$CASE" ] || die "give one case folder"
+[ -d "$CASE" ] || die "case folder not found: $CASE"
+CASE=$(CDPATH= cd -- "$CASE" && pwd)
+if [ ! -f "$CASE/case.json" ]; then
+    die "case folder has not been processed yet: $CASE"
+fi
+prepared=0
+shopt -s nullglob
+for files_json in "$CASE"/*/*/files.json; do
+    part_dir=$(dirname "$files_json")
+    if [ -f "$part_dir/process.json" ] && [ -d "$part_dir/export" ]; then
+        prepared=1
+        break
+    fi
+done
+shopt -u nullglob
+[ "$prepared" -eq 1 ] || die "case folder has no prepared partition files: $CASE"
+mkdir -p "$CASE/hashsets"
+stop_finished_processor
+
+ensure_image
+"${PODMAN[@]}" rm -f "$NAME" >/dev/null 2>&1 || true
+
+python3 - "$CASE/session.json" "$PORT" "$CASE" <<'PY'
+import json, sys
+path, port, case = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"mode": "view", "port": port, "case": case, "images": []}, handle, indent=2)
+    handle.write("\n")
+PY
+
+RUN=(
+    --rm -d --name "$NAME"
+    -p "$PORT:8080"
+    -v "$CASE:/work"
+    -e "FV_MODE=view"
+    -e "FV_WORK_ROOT=/work"
+    -e "FV_CASE_NAME=$(basename "$CASE")"
+    -e "FV_HTTP_PORT=8080"
+    -v "$(pg_volume):/var/lib/fallbackvisualizer/pgdata"
+)
+
+"${PODMAN[@]}" run "${RUN[@]}" "$IMAGE" >/dev/null
+wait_ready "FallbackVisualizer"

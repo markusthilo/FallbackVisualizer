@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run the C processor. Python is only the web UI.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+if [ -z "${FV_MODULES:-}" ] && [ -d "$ROOT/build/modules" ]; then
+    FV_MODULES="$ROOT/build/modules"
+    export FV_MODULES
+fi
+if [ -x "$ROOT/build/fv-process" ]; then
+    exec "$ROOT/build/fv-process" "$@"
+fi
+exec fv-process "$@"

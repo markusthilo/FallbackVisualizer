@@ -376,6 +376,8 @@ static void print_modules(const struct modinfo *mods, size_t n)
     fputs("]\n", stdout);
 }
 
+static int cmp_mod_name(const void *a, const void *b);
+
 static int exec_sql(PGconn *conn, const char *sql)
 {
     PGresult *r = PQexec(conn, sql);
@@ -412,16 +414,90 @@ static const char *ji64(const fv_json *obj, const char *key, char *buf, size_t b
     return buf;
 }
 
+static char *read_preview_text(const char *work_path)
+{
+    char path[4096];
+    FILE *fp;
+    char *text;
+    long size;
+
+    if (!work_path || !work_path[0])
+        return NULL;
+    if (snprintf(path, sizeof path, "%s/preview.txt", work_path) >= (int)sizeof path)
+        return NULL;
+    fp = fopen(path, "r");
+    if (!fp)
+        return NULL;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return NULL;
+    }
+    size = ftell(fp);
+    if (size < 0 || size > 64 * 1024) {
+        fclose(fp);
+        return NULL;
+    }
+    rewind(fp);
+    text = malloc((size_t)size + 1);
+    if (!text) {
+        fclose(fp);
+        return NULL;
+    }
+    if (fread(text, 1, (size_t)size, fp) != (size_t)size) {
+        free(text);
+        fclose(fp);
+        return NULL;
+    }
+    fclose(fp);
+    text[size] = '\0';
+    {
+        long i = 0;
+        while (i < size) {
+            unsigned char c = (unsigned char)text[i];
+            int need = 0;
+            if (c == 0 || (c < 32 && c != '\n' && c != '\r' && c != '\t') || c == 0x7f) {
+                free(text);
+                return NULL;
+            }
+            if (c < 0x80)
+                need = 1;
+            else if ((c & 0xe0) == 0xc0)
+                need = 2;
+            else if ((c & 0xf0) == 0xe0)
+                need = 3;
+            else if ((c & 0xf8) == 0xf0)
+                need = 4;
+            else {
+                free(text);
+                return NULL;
+            }
+            if (i + need > size) {
+                free(text);
+                return NULL;
+            }
+            for (int j = 1; j < need; j++) {
+                if ((((unsigned char)text[i + j]) & 0xc0) != 0x80) {
+                    free(text);
+                    return NULL;
+                }
+            }
+            i += need;
+        }
+    }
+    return text;
+}
+
 static int insert_line(PGconn *conn, const char *case_id, const char *ingest_id, const struct modinfo *mod,
-                       const char *line, size_t len)
+                       const char *line, size_t len, const char *work_path, const char *partition)
 {
     fv_json *json;
     const fv_json *attrs;
     int bad = 0;
-    const char *vals[15];
+    const char *vals[18];
     char sizebuf[32];
     char mtimebuf[32];
     char *attr = NULL;
+    char *preview = NULL;
     size_t attr_n = 0;
     const char *raw;
     PGresult *r;
@@ -471,42 +547,226 @@ static int insert_line(PGconn *conn, const char *case_id, const char *ingest_id,
     }
     memcpy(attr, raw, attr_n);
     attr[attr_n] = '\0';
+    preview = read_preview_text(work_path);
     vals[14] = attr;
+    vals[15] = work_path;
+    vals[16] = partition;
+    vals[17] = preview;
     if (bad || !vals[2] || !vals[3]) {
         fprintf(stderr, "%s: artefact line is missing a category\n", mod->base);
         free(attr);
+        free(preview);
         fv_json_free(json);
         return -1;
     }
     r = PQexecParams(conn,
                      "INSERT INTO artefacts (case_id, ingest_id, main_category, sub_category, artefact_type,"
-                     " volume, source_path, name, meta_path, content_path, size, md5, sha1, mtime, attributes)"
-                     " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb)",
-                     15, NULL, vals, NULL, NULL, 0);
+                     " volume, source_path, name, meta_path, content_path, size, md5, sha1, mtime, attributes,"
+                     " work_path, partition, preview_text)"
+                     " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18)",
+                     18, NULL, vals, NULL, NULL, 0);
     ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
     if (!ok)
         fprintf(stderr, "%s: insert failed: %s", mod->base, PQerrorMessage(conn));
     PQclear(r);
     free(attr);
+    free(preview);
     fv_json_free(json);
     return ok ? 0 : -1;
 }
 
+static int index_module_dir(PGconn *conn, const char *case_id, const char *ingest_id, const struct modinfo *mod,
+                           const char *dir, const char *partition, int *count)
+{
+    DIR *d;
+    struct dirent *de;
+    struct name_list {
+        char **v;
+        size_t n;
+        size_t cap;
+    } names;
+    size_t i;
+
+    memset(&names, 0, sizeof names);
+    d = opendir(dir);
+    if (!d)
+        return 0;
+    while ((de = readdir(d)) != NULL) {
+        char **nv;
+        char *copy;
+        if (de->d_name[0] == '.')
+            continue;
+        if (names.n == names.cap) {
+            size_t cap = names.cap ? names.cap * 2 : 32;
+            nv = realloc(names.v, cap * sizeof *nv);
+            if (!nv) {
+                closedir(d);
+                return -1;
+            }
+            names.v = nv;
+            names.cap = cap;
+        }
+        copy = strdup(de->d_name);
+        if (!copy) {
+            closedir(d);
+            return -1;
+        }
+        names.v[names.n++] = copy;
+    }
+    closedir(d);
+    qsort(names.v, names.n, sizeof *names.v, cmp_mod_name);
+    for (i = 0; i < names.n; i++) {
+        char path[4096];
+        char artefact_dir[4096];
+        FILE *fp;
+        char *text = NULL;
+        long size;
+        struct stat st;
+
+        if (snprintf(artefact_dir, sizeof artefact_dir, "%s/%s", dir, names.v[i]) >= (int)sizeof artefact_dir)
+            goto fail;
+        if (stat(artefact_dir, &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+        if (snprintf(path, sizeof path, "%s/artefact.json", artefact_dir) >= (int)sizeof path)
+            goto fail;
+        fp = fopen(path, "r");
+        if (!fp)
+            goto fail;
+        if (fseek(fp, 0, SEEK_END) != 0) {
+            fclose(fp);
+            goto fail;
+        }
+        size = ftell(fp);
+        if (size < 0 || size > 1024 * 1024) {
+            fclose(fp);
+            goto fail;
+        }
+        rewind(fp);
+        text = malloc((size_t)size + 1);
+        if (!text) {
+            fclose(fp);
+            goto fail;
+        }
+        if (fread(text, 1, (size_t)size, fp) != (size_t)size) {
+            free(text);
+            fclose(fp);
+            goto fail;
+        }
+        fclose(fp);
+        text[size] = '\0';
+        if (insert_line(conn, case_id, ingest_id, mod, text, (size_t)size, artefact_dir, partition) != 0) {
+            free(text);
+            goto fail;
+        }
+        free(text);
+        (*count)++;
+    }
+    for (i = 0; i < names.n; i++)
+        free(names.v[i]);
+    free(names.v);
+    return 0;
+fail:
+    for (i = 0; i < names.n; i++)
+        free(names.v[i]);
+    free(names.v);
+    return -1;
+}
+
+static int consume_work(PGconn *conn, const char *case_id, const char *ingest_id, const struct modinfo *mod,
+                        const char *work_root, int *count)
+{
+    char dir[4096];
+    DIR *images;
+    struct dirent *image;
+
+    if (snprintf(dir, sizeof dir, "%s/%s", work_root, mod->artefact_type) >= (int)sizeof dir)
+        return -1;
+    if (is_dir(dir) && index_module_dir(conn, case_id, ingest_id, mod, dir, NULL, count) != 0)
+        return -1;
+    images = opendir(work_root);
+    if (!images)
+        return 0;
+    while ((image = readdir(images)) != NULL) {
+        char image_dir[4096];
+        DIR *parts;
+        struct dirent *part;
+        if (image->d_name[0] == '.')
+            continue;
+        if (snprintf(image_dir, sizeof image_dir, "%s/%s", work_root, image->d_name) >= (int)sizeof image_dir) {
+            closedir(images);
+            return -1;
+        }
+        if (!is_dir(image_dir))
+            continue;
+        parts = opendir(image_dir);
+        if (!parts)
+            continue;
+        while ((part = readdir(parts)) != NULL) {
+            char part_dir[4096];
+            char module_dir[4096];
+            char label[512];
+            if (part->d_name[0] == '.')
+                continue;
+            if (snprintf(part_dir, sizeof part_dir, "%s/%s", image_dir, part->d_name) >= (int)sizeof part_dir ||
+                snprintf(module_dir, sizeof module_dir, "%s/%s", part_dir, mod->artefact_type) >= (int)sizeof module_dir ||
+                snprintf(label, sizeof label, "%s/%s", image->d_name, part->d_name) >= (int)sizeof label) {
+                closedir(parts);
+                closedir(images);
+                return -1;
+            }
+            if (!is_dir(module_dir))
+                continue;
+            if (index_module_dir(conn, case_id, ingest_id, mod, module_dir, label, count) != 0) {
+                closedir(parts);
+                closedir(images);
+                return -1;
+            }
+        }
+        closedir(parts);
+    }
+    closedir(images);
+    return 0;
+}
+
+static int cmp_mod_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
 static int consume_module(PGconn *conn, const char *case_id, const char *ingest_id, const struct modinfo *mod,
-                          const char *export_path, int *count)
+                          const char *export_path, const char *work_path, int *count)
 {
     char export_flag[] = "--export";
-    char *argv[4];
+    char work_flag[] = "--work";
+    char *argv[6];
     struct cap out;
     struct cap err;
     int status = 0;
     const char *p;
     const char *end;
 
+    if (work_path && work_path[0]) {
+        char status_path[4096];
+        struct stat st;
+        const char *mode = getenv("FV_MODE");
+        if (snprintf(status_path, sizeof status_path, "%s/process.json", work_path) < (int)sizeof status_path &&
+            stat(status_path, &st) == 0 && S_ISREG(st.st_mode))
+            return consume_work(conn, case_id, ingest_id, mod, work_path, count);
+        if (mode && strcmp(mode, "view") == 0) {
+            fprintf(stderr, "case folder is missing process.json; fallbackvis reads prepared case files only\n");
+            return -1;
+        }
+    }
     argv[0] = mod->path;
     argv[1] = export_flag;
     argv[2] = (char *)export_path;
-    argv[3] = NULL;
+    if (work_path && work_path[0]) {
+        argv[3] = work_flag;
+        argv[4] = (char *)work_path;
+        argv[5] = NULL;
+    } else {
+        argv[3] = NULL;
+    }
     if (run_capture(argv, &out, &err, &status) != 0) {
         fprintf(stderr, "%s: failed to run\n", mod->base);
         cap_free(&out);
@@ -528,12 +788,14 @@ static int consume_module(PGconn *conn, const char *case_id, const char *ingest_
         if (len && p[len - 1] == '\r')
             len--;
         if (len) {
-            if (insert_line(conn, case_id, ingest_id, mod, p, len) != 0) {
-                cap_free(&out);
-                cap_free(&err);
-                return -1;
+            if (!work_path || !work_path[0]) {
+                if (insert_line(conn, case_id, ingest_id, mod, p, len, NULL, NULL) != 0) {
+                    cap_free(&out);
+                    cap_free(&err);
+                    return -1;
+                }
+                (*count)++;
             }
-            (*count)++;
         }
         if (!nl)
             break;
@@ -541,6 +803,8 @@ static int consume_module(PGconn *conn, const char *case_id, const char *ingest_
     }
     cap_free(&out);
     cap_free(&err);
+    if (work_path && work_path[0])
+        return consume_work(conn, case_id, ingest_id, mod, work_path, count);
     return 0;
 }
 
@@ -605,6 +869,7 @@ static int ingest_case(const char *case_id)
     PGresult *r;
     const char *idparam = case_id;
     char *export_path = NULL;
+    char *work_path = NULL;
     char *ingest_id = NULL;
     struct modinfo *mods = NULL;
     size_t nmods = 0;
@@ -633,7 +898,7 @@ static int ingest_case(const char *case_id)
             goto done;
         }
     }
-    r = PQexecParams(conn, "SELECT export_path FROM cases WHERE id=$1", 1, NULL, &idparam, NULL, NULL, 0);
+    r = PQexecParams(conn, "SELECT export_path, work_path FROM cases WHERE id=$1", 1, NULL, &idparam, NULL, NULL, 0);
     if (!r || PQresultStatus(r) != PGRES_TUPLES_OK || PQntuples(r) != 1) {
         fprintf(stderr, "case %s was not found\n", case_id);
         PQclear(r);
@@ -641,6 +906,8 @@ static int ingest_case(const char *case_id)
         goto done;
     }
     export_path = strdup(PQgetvalue(r, 0, 0));
+    if (!PQgetisnull(r, 0, 1) && PQgetvalue(r, 0, 1) && PQgetvalue(r, 0, 1)[0])
+        work_path = strdup(PQgetvalue(r, 0, 1));
     PQclear(r);
     if (!export_path) {
         failed = 1;
@@ -679,7 +946,7 @@ static int ingest_case(const char *case_id)
     }
     PQclear(r);
     for (i = 0; i < nmods; i++) {
-        if (consume_module(conn, case_id, ingest_id, &mods[i], export_path, &count) != 0) {
+        if (consume_module(conn, case_id, ingest_id, &mods[i], export_path, work_path, &count) != 0) {
             exec_sql(conn, "ROLLBACK");
             failed = 1;
             goto done;
@@ -703,6 +970,7 @@ done:
         free_mod(&mods[i]);
     free(mods);
     free(export_path);
+    free(work_path);
     free(ingest_id);
     PQfinish(conn);
     return failed ? 1 : 0;

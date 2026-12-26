@@ -1,0 +1,99 @@
+.TH FALLBACKVIS 1 "25 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
+.SH NAME
+fallbackvis \- review a processed FallbackVisualizer case in a browser
+.SH SYNOPSIS
+.B fallbackvis
+[\fB\-p\fR \fIPORT\fR]
+.I CASE_FOLDER
+.br
+.B fallbackvis
+.B \-\-stop
+[\fB\-p\fR \fIPORT\fR]
+.br
+.B fallbackvis
+.BR \-h | \-\-help
+.SH DESCRIPTION
+.B fallbackvis
+starts the FallbackVisualizer container in view mode and opens a
+web UI for one processed
+.IR CASE_FOLDER .
+Several browsers can use the same server at once.
+.PP
+The case folder is mounted at
+.IR /work .
+It must already contain the exports, module results, and per-partition
+files/folder trees written by
+.BR fallbackproc (1).
+Image folders are not mounted.
+On start,
+.B fallbackvis
+builds the review database from those case files.
+Use
+.B fallbackproc
+to create and fill a case.
+.PP
+When processing of that case has finished and a
+.B fallbackproc
+container is still running for the same case folder,
+.B fallbackvis
+stops that processor first, the same way as
+.B fallbackproc \-\-stop .
+If processing is still running,
+.B fallbackvis
+exits and leaves the processor in place.
+.PP
+The review page follows a forensic layout in the browser: a result
+tree, a table, a gallery, a timeline, a file browser, a data-source
+summary, and a content viewer.
+The review page can assemble any combination of partitions for the
+table, gallery, timeline, and files/folder tree.
+.PP
+If the container image is missing, the starter builds it from the
+installed
+.I Containerfile
+and sources.
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-port " " \fIPORT\fR
+Host port for the web UI.
+Default is 8080.
+.B \-\-port=\fIPORT\fR
+and
+.B \-p\fIPORT\fR
+are also accepted.
+.TP
+.B \-\-stop
+Stop the container started for this port.
+.TP
+.BR \-h ", " \-\-help
+Print the usage text and exit.
+.SH EXAMPLES
+.nf
+fallbackvis \-p 8080 /data/case
+fallbackvis \-\-stop
+fallbackvis \-\-help
+.fi
+.SH FILES
+.TP
+.I /usr/share/fallbackvisualizer
+Installed container sources, helper script, LICENSE, and DISCLAIMER.
+.TP
+.I CASE_FOLDER/case.json
+Case metadata written by processing.
+.TP
+.I CASE_FOLDER/tree.json
+Files/folder tree for review.
+.TP
+.I CASE_FOLDER/<image>/<partition>/export
+Complete FallbackMounter export of that partition.
+.SH SEE ALSO
+.BR fallbackproc (1),
+.BR fallbackmounter (1),
+.BR podman (1)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+GNU General Public License, version 3 or later.
+See LICENSE and DISCLAIMER.
+.PP
+https://github.com/markusthilo/FallbackVisualizer

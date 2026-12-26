@@ -4,16 +4,33 @@ RUN pacman -Syu --noconfirm --needed \
         gcc \
         make \
         pkgconf \
+        rust \
         postgresql \
         python \
         python-psycopg \
+        coreutils \
+        fuse3 \
+        fuse2 \
+        mbedtls \
+        ruby \
+        zlib \
+        zstd \
+        sudo \
+        util-linux \
+        device-mapper \
+        liburing \
+        numactl \
     && rm -rf /var/cache/pacman/pkg/*
 
 WORKDIR /usr/src/fallbackvisualizer
 COPY Makefile ./
+COPY fallbackvis fallbackproc ./
 COPY src ./src
 COPY web ./web
 COPY sql ./sql
+COPY scripts ./scripts
+COPY man ./man
+COPY LICENSE DISCLAIMER VERSION ./
 COPY icons/appicon.png ./web/static/favicon.png
 
 RUN make install PREFIX=/usr \
@@ -25,6 +42,8 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh
 ENV FV_MODULES=/usr/lib/fallbackvisualizer/modules \
     FV_DATABASE_URL=postgresql://fv:fv@127.0.0.1:5432/fallbackvisualizer \
     FV_EVIDENCE_ROOT=/evidence \
+    FV_WORK_ROOT=/work \
+    FV_MOUNTER=fallbackmounter \
     FV_STATIC=/usr/share/fallbackvisualizer/static \
     FV_SCHEMA=/usr/share/fallbackvisualizer/schema.sql \
     FV_HTTP_HOST=0.0.0.0 \
@@ -33,5 +52,5 @@ ENV FV_MODULES=/usr/lib/fallbackvisualizer/modules \
     PGDATA=/var/lib/fallbackvisualizer/pgdata
 
 EXPOSE 8080
-VOLUME ["/evidence", "/var/lib/fallbackvisualizer/pgdata"]
+VOLUME ["/evidence", "/work", "/var/lib/fallbackvisualizer/pgdata"]
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

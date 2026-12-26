@@ -1,17 +1,25 @@
 #!/bin/sh
-# Build the image if needed, then serve the UI with the sample export mounted at /evidence.
+# Build the image if needed, then serve the UI. Evidence may be an image file or an export.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-EXPORT=${1:-/home/neo/Public/FallbackMounter/test/exported}
+EVIDENCE=${1:-/tmp/fm-export-test}
 IMAGE=${IMAGE:-fallbackvisualizer}
+MOUNTER=${FV_MOUNTER:-/usr/bin/fallbackmounter}
 
 if ! podman image exists "$IMAGE"; then
     podman build -t "$IMAGE" -f "$ROOT/Containerfile" "$ROOT"
 fi
 
-exec podman run --rm --name fallbackvisualizer \
+set -- --rm --name fallbackvisualizer --privileged \
     -p 8080:8080 \
-    -v "$EXPORT":/evidence:ro \
-    -v fallbackvisualizer-pg:/var/lib/fallbackvisualizer/pgdata \
-    "$IMAGE"
+    -v /dev:/dev \
+    -v "$EVIDENCE":/evidence:ro \
+    -v fallbackvisualizer-work:/work \
+    -v fallbackvisualizer-pg:/var/lib/fallbackvisualizer/pgdata
+
+if [ -x "$MOUNTER" ]; then
+    set -- "$@" -v "$MOUNTER":/usr/bin/fallbackmounter:ro
+fi
+
+exec podman run "$@" "$IMAGE"

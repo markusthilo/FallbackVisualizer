@@ -1,0 +1,120 @@
+.TH FALLBACKPROC 1 "25 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
+.SH NAME
+fallbackproc \- create a case and process forensic images into it
+.SH SYNOPSIS
+.B fallbackproc
+[\fB\-p\fR \fIPORT\fR]
+.B \-i
+.I IMAGE_FOLDER
+[\fB\-i\fR \fIIMAGE_FOLDER\fR ...]
+.I CASE_FOLDER
+.br
+.B fallbackproc
+.B \-\-stop
+[\fB\-p\fR \fIPORT\fR]
+.br
+.B fallbackproc
+.BR \-h | \-\-help
+.SH DESCRIPTION
+.B fallbackproc
+starts the FallbackVisualizer container in process mode and opens a
+web UI that creates a case and writes the selected images into
+.IR CASE_FOLDER .
+Several browsers can use the same server at once.
+.PP
+Each
+.I IMAGE_FOLDER
+is mounted read-only.
+The folder must contain EWF/E01 images at the first level, or in
+folders directly under it.
+Several images at that second level are allowed.
+Only one
+.I CASE_FOLDER
+is accepted.
+The case folder is created if needed and mounted at
+.IR /work .
+.PP
+The processing page lists the mounted images and starts the C
+processor.
+.B fv\-process
+hashes each image, exports each selected partition with
+.BR fallbackmounter (1),
+then runs every native module.
+Partition contents stay in their own folders under the case.
+Each partition folder gets its own
+.I files.json
+and module results.
+Processing writes those files only.
+The review database is built later by
+.BR fallbackvis (1).
+The case folder then holds everything needed for review, including
+a files/folder tree.
+.PP
+Image export opens NBD devices.
+The starter uses rootful Podman when passwordless
+.B sudo podman
+is available.
+If the container image is missing, the starter builds it from the
+installed
+.I Containerfile
+and sources.
+.PP
+.B fallbackvis
+opens a processed case for review.
+When that case has finished processing,
+.B fallbackvis
+stops this processor with
+.BR "fallbackproc \-\-stop" .
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-port " " \fIPORT\fR
+Host port for the web UI.
+Default is 8080.
+.B \-\-port=\fIPORT\fR
+and
+.B \-p\fIPORT\fR
+are also accepted.
+.TP
+.BR \-i ", " \-\-image " " \fIIMAGE_FOLDER\fR
+Folder with EWF/E01 images at the first or second level.
+Repeat the option for more than one folder.
+.B \-\-image=\fIIMAGE_FOLDER\fR
+and
+.B \-i\fIIMAGE_FOLDER\fR
+are also accepted.
+.TP
+.B \-\-stop
+Stop the container started for this port.
+.TP
+.BR \-h ", " \-\-help
+Print the usage text and exit.
+.SH EXAMPLES
+.nf
+fallbackproc \-p 8080 \-i /data/images \-i /data/more\-images /data/case
+fallbackproc \-\-stop
+fallbackproc \-h
+.fi
+.SH FILES
+.TP
+.I /usr/share/fallbackvisualizer
+Installed container sources, helper script, LICENSE, and DISCLAIMER.
+.TP
+.I CASE_FOLDER/case.json
+Case metadata written by processing.
+.TP
+.I CASE_FOLDER/tree.json
+Files/folder tree for review.
+.TP
+.I CASE_FOLDER/<image>/<partition>/export
+Complete FallbackMounter export of that partition.
+.SH SEE ALSO
+.BR fallbackvis (1),
+.BR fallbackmounter (1),
+.BR podman (1)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+GNU General Public License, version 3 or later.
+See LICENSE and DISCLAIMER.
+.PP
+https://github.com/markusthilo/FallbackVisualizer

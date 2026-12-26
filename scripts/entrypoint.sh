@@ -27,7 +27,7 @@ trap stop_all INT TERM
 # The packaged postgres user is created with an account expiry in the past.
 usermod -e "" postgres
 
-mkdir -p "$PGDATA" /run/postgresql /evidence
+mkdir -p "$PGDATA" /run/postgresql /evidence "${FV_WORK_ROOT:-/work}"
 chown postgres:postgres "$PGDATA" /run/postgresql
 chmod 700 "$PGDATA"
 

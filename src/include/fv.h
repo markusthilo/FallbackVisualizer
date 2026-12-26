@@ -6,10 +6,11 @@
 /*
  * One artefact module is one command:
  *   fv-mod-<type> --info
- *   fv-mod-<type> --export DIRECTORY
+ *   fv-mod-<type> --export DIRECTORY [--work WORKDIR]
  * --info prints a single JSON object. --export prints one JSON object per
- * hit, one object per line. DIRECTORY is a FallbackMounter export: sibling
- * meta-* and content-* trees.
+ * hit, one object per line. DIRECTORY is a FallbackMounter export.
+ * --work writes WORKDIR/<artefact-type>/<id>/ with the data needed to
+ * visualize that hit later.
  */
 
 typedef struct fv_record {
@@ -87,6 +88,14 @@ void fv_enrich_metadata(const fv_record *rec, fv_attrs *attrs);
 
 int fv_walk(const char *export_root, int (*cb)(const fv_record *rec, void *user), void *user);
 const char *fv_walk_error(void);
+int fv_export_pair(const char *export_root, const char *volume, char *meta, size_t mlen, char *content,
+                   size_t clen);
+
+void fv_work_set(const char *work_root);
+const char *fv_work_root(void);
+int fv_work_failed(void);
+int fv_work_write(const fv_module *mod, const fv_record *rec, const char *json_line);
+int fv_is_text(const fv_record *rec);
 
 unsigned char *fv_read_content(const fv_record *rec, size_t limit, size_t *out_len);
 
