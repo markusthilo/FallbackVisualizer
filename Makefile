@@ -12,14 +12,28 @@ MANDIR := $(PREFIX)/share/man/man1
 BUILD := build
 MODDIR := $(BUILD)/modules
 
-LIB_SRCS := src/lib/json.c src/lib/util.c src/lib/attrs.c src/lib/emit.c src/lib/walk.c src/lib/media.c src/lib/module.c src/lib/work.c
+LIB_SRCS := src/lib/json.c src/lib/util.c src/lib/attrs.c src/lib/emit.c src/lib/walk.c src/lib/media.c src/lib/module.c src/lib/work.c \
+	src/lib/bytes.c src/lib/hash.c src/lib/sql.c src/lib/lnk.c src/lib/cfb.c src/lib/xpress.c src/lib/regf.c src/lib/evtx.c src/lib/zip.c src/lib/markup.c
+LIB_HDRS := src/include/fv.h $(wildcard src/lib/*.h)
 LIB_OBJS := $(patsubst src/lib/%.c,$(BUILD)/%.o,$(LIB_SRCS))
 
 MOD_NAMES := file-record directory symbolic-link volume ntfs-system-file nomedia-marker jpeg-image png-image exif \
 	thumbnail-cache mpeg-audio pronom-carve unhashed-file read-error text-file hash-duplicate \
 	keyword-hit extension-mismatch interesting-file hash-hit phone-hit card-hit iban-hit \
 	entropy-high executable-file sha256-file
+# Decoders that read SQLite databases or deflate streams link one more library.
+SQLITE_MODS := chromium-history chromium-download chromium-search chromium-login chromium-autofill firefox-history firefox-bookmark firefox-download firefox-form browser-cookie safari-history android-sms android-call android-contact ios-sms ios-call whatsapp-message skype-message skype-call skype-transfer windows-activity sqlite-database
+ZLIB_MODS := zip-archive office-document pdf-document encrypted-file
+PLAIN_MODS := chromium-bookmark windows-shortcut jump-list prefetch recycle-bin \
+	registry-hive registry-os-info registry-user-account registry-usb-device registry-autorun registry-service \
+	registry-installed-program registry-network registry-userassist registry-recent-document registry-typed-entry \
+	registry-mounted-device registry-program-run event-log event-record \
+	email-message html-document torrent-file vcard-contact gps-location video-file gif-image webp-image bmp-image \
+	crypto-wallet-hit filled-file
+MOD_NAMES += $(PLAIN_MODS) $(SQLITE_MODS) $(ZLIB_MODS)
 MOD_BINS := $(addprefix $(MODDIR)/fv-mod-,$(MOD_NAMES))
+$(addprefix $(MODDIR)/fv-mod-,$(SQLITE_MODS)): MOD_LIBS := -lsqlite3
+$(addprefix $(MODDIR)/fv-mod-,$(ZLIB_MODS)): MOD_LIBS := -lz
 RUSTC ?= rustc
 RUST_MODS := mac-hit
 RUST_BINS := $(addprefix $(MODDIR)/fv-mod-,$(RUST_MODS))
@@ -40,8 +54,8 @@ ingest: $(BUILD)/fv-ingest
 
 process: $(BUILD)/fv-process
 
-$(BUILD)/%.o: src/lib/%.c
-	mkdir -p $(BUILD)
+$(BUILD)/%.o: src/lib/%.c $(LIB_HDRS)
+	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/libfv.a: $(LIB_OBJS)
@@ -49,7 +63,7 @@ $(BUILD)/libfv.a: $(LIB_OBJS)
 
 $(MODDIR)/fv-mod-%: src/modules/%.c $(BUILD)/libfv.a
 	@mkdir -p $(MODDIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(BUILD)/libfv.a $(LDFLAGS) -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(BUILD)/libfv.a $(LDFLAGS) $(MOD_LIBS) -lm
 
 $(MODDIR)/fv-mod-mac-hit: src/modules/mac-hit.rs
 	@mkdir -p $(MODDIR)

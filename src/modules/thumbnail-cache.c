@@ -42,6 +42,7 @@ int main(int argc, char **argv)
         .artefact_type = "thumbnail-cache",
         .description = "File kept in an Android .thumbnails directory or a Windows thumbcache database.",
         .version = "1",
+        .view = "image",
         .accept = accept,
         .enrich = enrich,
     };

@@ -19,6 +19,7 @@ int main(int argc, char **argv)
         .artefact_type = "exif",
         .description = "EXIF segment carried inside a JPEG. Kept apart from the picture itself.",
         .version = "1",
+        .view = "image",
         .accept = accept,
         .enrich = enrich,
     };

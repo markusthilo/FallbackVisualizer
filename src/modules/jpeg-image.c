@@ -27,6 +27,7 @@ int main(int argc, char **argv)
         .artefact_type = "jpeg-image",
         .description = "JPEG bitstream identified by the start-of-image marker, with frame size when present.",
         .version = "1",
+        .view = "image",
         .accept = accept,
         .enrich = enrich,
     };

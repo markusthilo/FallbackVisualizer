@@ -1,7 +1,10 @@
 """HTTP server for the review UI. Several browsers can use one case at once."""
 
+import csv
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -248,6 +251,9 @@ def read_work_file(artefact, name, limit):
         raise ValueError("work file is outside the artefact folder")
     if not os.path.isfile(path):
         raise FileNotFoundError(name)
+    # The content entry is a link into the export. A link that leaves the case folder is not followed.
+    if not inside(os.path.realpath(path), work_root()):
+        raise FileNotFoundError(name)
     size = os.path.getsize(path)
     if size > limit:
         raise ValueError("file is too large to preview")
@@ -447,6 +453,24 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "artefacts" and method == "GET":
                 self.artefacts(int(parts[2]), query)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] in ("histogram", "map", "graph") and method == "GET":
+                case_id = int(parts[2])
+                if not db.get_case(case_id):
+                    self.send_json(404, {"error": "case not found"})
+                    return
+                flt = self.filter_query(query)
+                if parts[3] == "histogram":
+                    # The chart shows the whole span, so the time range of the filter does not narrow it.
+                    flt["time_from"] = flt["time_to"] = None
+                    self.send_json(200, db.histogram(case_id, flt))
+                elif parts[3] == "map":
+                    self.send_json(200, db.map_points(case_id, flt))
+                else:
+                    self.send_json(200, db.graph(case_id, flt))
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "export.csv" and method == "GET":
+                self.export_csv(int(parts[2]), query)
+                return
             if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "tags" and method == "GET":
                 case_id = int(parts[2])
                 if not db.get_case(case_id):
@@ -507,6 +531,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.send_json(200, row)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "artefacts"] and parts[3] == "content" and method == "GET":
+                self.artefact_content(int(parts[2]), query)
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "artefacts"] and parts[3] == "hexpage" and method == "GET":
+                self.artefact_hex(int(parts[2]), query)
+                return
             if len(parts) == 4 and parts[:2] == ["api", "artefacts"] and method == "GET":
                 self.artefact_file(int(parts[2]), parts[3])
                 return
@@ -529,6 +559,44 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(404, {"error": "not found"})
 
+    def filter_query(self, query):
+        """The artefact filter that a request names in its query string."""
+
+        def one(name):
+            values = query.get(name) or [""]
+            return values[0].strip()
+
+        def when(name):
+            text = one(name)
+            if not text:
+                return None
+            try:
+                return int(text)
+            except ValueError as exc:
+                raise ValueError("%s must be a time in seconds" % name) from exc
+
+        text = one("q")
+        if len(text) > 200:
+            raise ValueError("filter is too long")
+        for name in ("party", "peer"):
+            if len(one(name)) > 300:
+                raise ValueError("%s is too long" % name)
+        return {
+            "main": one("main"),
+            "sub": one("sub"),
+            "type": one("type"),
+            "query": text,
+            "partitions": self.partition_query(query),
+            "tag": one("tag") or None,
+            "path": one("path") or None,
+            "time_from": when("from"),
+            "time_to": when("to"),
+            "party": one("party") or None,
+            "peer": one("peer") or None,
+            "located": one("located") == "1",
+            "linked": one("linked") == "1",
+        }
+
     def artefacts(self, case_id, query):
         if not db.get_case(case_id):
             self.send_json(404, {"error": "case not found"})
@@ -544,28 +612,61 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             raise ValueError("offset and limit must be integers") from exc
         limit = min(max(limit, 1), 500)
-        text = one("q")
-        if len(text) > 200:
-            raise ValueError("filter is too long")
-        sort = one("sort") or "tree"
-        tag = one("tag")
-        path_prefix = one("path")
-        self.send_json(
-            200,
-            db.list_artefacts(
-                case_id,
-                one("main"),
-                one("sub"),
-                one("type"),
-                text,
-                offset,
-                limit,
-                sort,
-                self.partition_query(query),
-                tag or None,
-                path_prefix or None,
-            ),
-        )
+        self.send_json(200, db.list_artefacts(case_id, self.filter_query(query), offset, limit, one("sort") or "tree"))
+
+    def export_csv(self, case_id, query):
+        """The filtered artefacts as CSV, sent in pieces so a large case does not sit in memory.
+
+        The length is not known in advance. The response ends when the connection closes.
+        """
+        case = db.get_case(case_id)
+        if not case:
+            self.send_json(404, {"error": "case not found"})
+            return
+        sort = (query.get("sort") or ["tree"])[0]
+        rows = db.export_rows(case_id, self.filter_query(query), sort)
+        keys = next(rows)
+        fixed = ["id", "main_category", "sub_category", "artefact_type", "partition", "volume", "source_path",
+                 "name", "size", "time_utc", "md5", "sha1"]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="artefacts-case-%d.csv"' % case_id)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+
+        def flush(force=False):
+            if buffer.tell() < 65536 and not force:
+                return
+            data = buffer.getvalue().encode("utf-8")
+            buffer.seek(0)
+            buffer.truncate()
+            if data:
+                self.wfile.write(data)
+
+        buffer.write("\ufeff")
+        writer.writerow(fixed + keys)
+        for row in rows:
+            attrs = row.get("attributes") or {}
+            stamp = ""
+            if row.get("mtime") is not None:
+                try:
+                    stamp = time_text(row["mtime"])
+                except (ValueError, OverflowError, OSError):
+                    stamp = str(row["mtime"])
+            line = [row.get("id"), row.get("main_category"), row.get("sub_category"), row.get("artefact_type"),
+                    row.get("partition"), row.get("volume"), row.get("source_path"), row.get("name"),
+                    row.get("size"), stamp, row.get("md5"), row.get("sha1")]
+            for key in keys:
+                value = attrs.get(key)
+                if isinstance(value, (dict, list)):
+                    value = json.dumps(value, ensure_ascii=False)
+                line.append(value)
+            writer.writerow([csv_cell(value) for value in line])
+            flush()
+        flush(True)
 
     def report(self, case_id):
         case = db.get_case(case_id)
@@ -658,7 +759,7 @@ th { background: #eef3ef; }
             return
         names = {
             "preview": ("preview", 32 * 1024 * 1024, None),
-            "content": ("content", 64 * 1024 * 1024, "application/octet-stream"),
+            "table": ("table.json", 16 * 1024 * 1024, "application/json; charset=utf-8"),
             "hex": ("hex.txt", 1024 * 1024, "text/plain; charset=utf-8"),
             "text": ("preview.txt", 1024 * 1024, "text/plain; charset=utf-8"),
             "view": ("view.json", 64 * 1024, "application/json; charset=utf-8"),
@@ -685,6 +786,111 @@ th { background: #eef3ef; }
         if mime is None:
             mime = sniff_mime(data, row.get("name") or path)
         self.send_bytes(200, data, mime)
+
+    def content_path(self, row):
+        """The evidence file behind an artefact. It must lie inside the case folder."""
+        work = row.get("work_path")
+        if not work:
+            raise FileNotFoundError("artefact has no work folder")
+        path = os.path.realpath(os.path.join(work, "content"))
+        if not inside(path, work_root()) or not os.path.isfile(path):
+            raise FileNotFoundError("the file behind this artefact is not in the case folder")
+        return path
+
+    def artefact_content(self, artefact_id, query):
+        """The file behind an artefact, whole or as the byte range the client asks for.
+
+        Evidence is sent as a download unless the client asks for a form the browser
+        can show and the leading bytes confirm that form. A web page from evidence is
+        sent under a policy that forbids scripts, forms and every network request.
+        """
+        row = db.get_artefact(artefact_id)
+        if not row:
+            self.send_json(404, {"error": "artefact not found"})
+            return
+        try:
+            path = self.content_path(row)
+        except FileNotFoundError as exc:
+            self.send_json(404, {"error": str(exc)})
+            return
+        size = os.path.getsize(path)
+        want = (query.get("as") or [""])[0]
+        with open(path, "rb") as handle:
+            head = handle.read(64)
+        mime = "application/octet-stream"
+        extra = []
+        name = re.sub(r'[^A-Za-z0-9._ -]', "_", row.get("name") or "artefact")[:120] or "artefact"
+        if want == "inline":
+            mime = inline_mime(head)
+        elif want == "html":
+            mime = "text/html; charset=utf-8"
+            extra.append(("Content-Security-Policy",
+                          "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'none'; "
+                          "form-action 'none'; base-uri 'none'"))
+        if mime == "application/octet-stream":
+            extra.append(("Content-Disposition", 'attachment; filename="%s"' % name))
+        start, end = 0, size - 1
+        code = 200
+        header = self.headers.get("Range", "")
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+        if match and size and (match.group(1) or match.group(2)):
+            if match.group(1):
+                start = int(match.group(1))
+                if match.group(2):
+                    end = min(int(match.group(2)), size - 1)
+            else:
+                start = max(0, size - int(match.group(2)))
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % size)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            code = 206
+        length = end - start + 1 if size else 0
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if code == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        for key, value in extra:
+            self.send_header(key, value)
+        self.end_headers()
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            left = length
+            while left > 0:
+                chunk = handle.read(min(left, 256 * 1024))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def artefact_hex(self, artefact_id, query):
+        """One page of the file behind an artefact, as hexadecimal digits."""
+        row = db.get_artefact(artefact_id)
+        if not row:
+            self.send_json(404, {"error": "artefact not found"})
+            return
+        try:
+            offset = max(0, int((query.get("offset") or ["0"])[0]))
+            length = int((query.get("length") or ["4096"])[0])
+        except ValueError as exc:
+            raise ValueError("offset and length must be integers") from exc
+        length = min(max(length, 16), 65536)
+        try:
+            path = self.content_path(row)
+        except FileNotFoundError as exc:
+            self.send_json(404, {"error": str(exc)})
+            return
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            handle.seek(min(offset, size))
+            data = handle.read(length)
+        self.send_json(200, {"offset": offset, "size": size, "length": len(data), "hex": data.hex()})
 
     def read_json(self):
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -714,6 +920,8 @@ th { background: #eef3ef; }
             ".css": "text/css; charset=utf-8",
             ".js": "text/javascript; charset=utf-8",
             ".png": "image/png",
+            ".json": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
             ".ico": "image/x-icon",
         }.get(ext, "application/octet-stream")
         with open(path, "rb") as handle:
@@ -729,8 +937,57 @@ th { background: #eef3ef; }
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
+
+
+def time_text(seconds):
+    import datetime
+
+    stamp = datetime.datetime.fromtimestamp(int(seconds), datetime.timezone.utc)
+    return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def csv_cell(value):
+    """A cell that a spreadsheet will not run as a formula."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value)
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r") and not re.fullmatch(r"[+-]?\d+(\.\d+)?", text):
+        return "'" + text
+    return text
+
+
+def inline_mime(head):
+    """The type under which a browser may show a file, told from its leading bytes. Anything else downloads."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"BM"):
+        return "image/bmp"
+    if head.startswith(b"%PDF-"):
+        return "application/pdf"
+    if head[4:8] == b"ftyp":
+        return "video/mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm"
+    if head.startswith(b"OggS"):
+        return "audio/ogg"
+    if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
+        return "audio/wav"
+    if head.startswith(b"fLaC"):
+        return "audio/flac"
+    if head.startswith(b"ID3") or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0):
+        return "audio/mpeg"
+    return "application/octet-stream"
 
 
 def sniff_mime(data, name):
@@ -741,6 +998,9 @@ def sniff_mime(data, name):
         return "image/png"
     if data.startswith(b"ID3") or lower.endswith(".mp3"):
         return "audio/mpeg"
+    kind = inline_mime(data[:64])
+    if kind.startswith(("image/", "audio/")):
+        return kind
     return "application/octet-stream"
 
 

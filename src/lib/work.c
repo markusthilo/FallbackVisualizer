@@ -252,17 +252,18 @@ int fv_is_text(const fv_record *rec)
     return printable * 10 >= n * 8;
 }
 
-static const char *view_kind(const fv_module *mod, const fv_record *rec)
+int fv_is_file(const fv_record *rec)
 {
-    if (mod && mod->artefact_type) {
-        if (strcmp(mod->artefact_type, "jpeg-image") == 0 || strcmp(mod->artefact_type, "png-image") == 0 ||
-            strcmp(mod->artefact_type, "exif") == 0 || strcmp(mod->artefact_type, "thumbnail-cache") == 0)
-            return "image";
-        if (strcmp(mod->artefact_type, "mpeg-audio") == 0)
-            return "audio";
-        if (strcmp(mod->artefact_type, "text-file") == 0)
-            return "text";
-    }
+    return rec && rec->type && strcmp(rec->type, "file") == 0 && rec->abs_content;
+}
+
+/* The hit decides first, then the module, then the leading bytes of the file. */
+static const char *view_kind(const fv_module *mod, const fv_record *rec, const fv_hit *hit)
+{
+    if (hit && hit->view && hit->view[0])
+        return hit->view;
+    if (mod && mod->view && mod->view[0])
+        return mod->view;
     if (fv_is_jpeg(rec) || fv_is_png(rec))
         return "image";
     if (fv_is_mpeg_audio(rec))
@@ -352,13 +353,45 @@ static int write_text_preview(const char *path, const fv_record *rec)
     return 0;
 }
 
+#define FV_TEXT_MAX (512u * 1024u)
+
+/* Decoded text is cut at a character boundary so the search index never sees half a character. */
+static int write_hit_text(const char *path, const char *text)
+{
+    size_t n = strlen(text);
+    char *clean;
+    int rc;
+
+    if (n > FV_TEXT_MAX) {
+        n = FV_TEXT_MAX;
+        while (n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80)
+            n--;
+    }
+    clean = fv_utf8_clean(text, n, 1);
+    if (!clean)
+        return -1;
+    rc = write_file(path, clean, strlen(clean));
+    free(clean);
+    return rc;
+}
+
 int fv_work_write(const fv_module *mod, const fv_record *rec, const char *json_line)
+{
+    return fv_work_write_hit(mod, rec, json_line, NULL);
+}
+
+int fv_work_write_hit(const fv_module *mod, const fv_record *rec, const char *json_line, const fv_hit *hit)
 {
     char dir[4096];
     char path[4096];
-    char view[1024];
+    fv_buf view;
     const char *kind;
     const char *type;
+    int entry = hit && hit->entry;
+    int has_content = rec && rec->abs_content;
+    int copies = 0;
+    int file_text;
+    int has_text;
 
     if (!g_work[0] || !mod || !json_line)
         return 0;
@@ -378,22 +411,47 @@ int fv_work_write(const fv_module *mod, const fv_record *rec, const char *json_l
         g_failed = 1;
         return -1;
     }
-    kind = view_kind(mod, rec);
-    snprintf(view, sizeof view,
-             "{\n  \"kind\": \"%s\",\n  \"module\": \"%s\",\n  \"id\": \"%06u\",\n"
-             "  \"preview\": %s,\n  \"hex\": \"hex.txt\",\n  \"text\": %s\n}\n",
-             kind, type, g_seq, (strcmp(kind, "image") == 0 || strcmp(kind, "audio") == 0) ? "\"preview\"" : "null",
-             (strcmp(kind, "text") == 0 || fv_is_text(rec)) ? "\"preview.txt\"" : "null");
-    if (snprintf(path, sizeof path, "%s/view.json", dir) >= (int)sizeof path ||
-        write_file(path, view, strlen(view)) != 0) {
+    kind = view_kind(mod, rec, hit);
+    copies = strcmp(kind, "image") == 0 || strcmp(kind, "audio") == 0;
+    file_text = !entry && !(hit && hit->text) && has_content && (strcmp(kind, "text") == 0 || fv_is_text(rec));
+    has_text = (hit && hit->text && hit->text[0]) || file_text;
+
+    fv_buf_init(&view);
+    if (fv_buf_printf(&view, "{\n  \"kind\": \"%s\",\n  \"module\": \"%s\",\n  \"id\": \"%06u\",\n", kind, type, g_seq) != 0 ||
+        fv_buf_printf(&view, "  \"entry\": %s,\n  \"content\": %s,\n", entry ? "true" : "false",
+                      has_content ? "\"content\"" : "null") != 0 ||
+        fv_buf_printf(&view, "  \"preview\": %s,\n", copies && has_content ? "\"preview\"" : "null") != 0 ||
+        fv_buf_printf(&view, "  \"hex\": %s,\n", entry ? "null" : "\"hex.txt\"") != 0 ||
+        fv_buf_printf(&view, "  \"table\": %s,\n", hit && hit->table ? "\"table.json\"" : "null") != 0 ||
+        fv_buf_printf(&view, "  \"text\": %s\n}\n", has_text ? "\"preview.txt\"" : "null") != 0 ||
+        snprintf(path, sizeof path, "%s/view.json", dir) >= (int)sizeof path ||
+        write_file(path, view.d, view.n) != 0) {
+        fv_buf_free(&view);
         g_failed = 1;
         return -1;
     }
-    if (snprintf(path, sizeof path, "%s/hex.txt", dir) >= (int)sizeof path || write_hex(path, rec) != 0) {
-        g_failed = 1;
-        return -1;
+    fv_buf_free(&view);
+    if (!entry) {
+        if (snprintf(path, sizeof path, "%s/hex.txt", dir) >= (int)sizeof path || write_hex(path, rec) != 0) {
+            g_failed = 1;
+            return -1;
+        }
     }
-    if (rec && rec->abs_content) {
+    if (hit && hit->text && hit->text[0]) {
+        if (snprintf(path, sizeof path, "%s/preview.txt", dir) >= (int)sizeof path ||
+            write_hit_text(path, hit->text) != 0) {
+            g_failed = 1;
+            return -1;
+        }
+    }
+    if (hit && hit->table) {
+        if (snprintf(path, sizeof path, "%s/table.json", dir) >= (int)sizeof path ||
+            write_file(path, hit->table, strlen(hit->table)) != 0) {
+            g_failed = 1;
+            return -1;
+        }
+    }
+    if (has_content) {
         if (snprintf(path, sizeof path, "%s/content", dir) >= (int)sizeof path)
             return -1;
         if (write_rel_symlink(rec->abs_content, path) != 0) {
@@ -401,7 +459,7 @@ int fv_work_write(const fv_module *mod, const fv_record *rec, const char *json_l
             g_failed = 1;
             return -1;
         }
-        if (strcmp(kind, "image") == 0 || strcmp(kind, "audio") == 0) {
+        if (copies) {
             if (snprintf(path, sizeof path, "%s/preview", dir) >= (int)sizeof path)
                 return -1;
             if (copy_file(rec->abs_content, path) != 0 && write_rel_symlink(rec->abs_content, path) != 0) {
@@ -409,7 +467,7 @@ int fv_work_write(const fv_module *mod, const fv_record *rec, const char *json_l
                 return -1;
             }
         }
-        if (strcmp(kind, "text") == 0 || fv_is_text(rec)) {
+        if (file_text) {
             if (snprintf(path, sizeof path, "%s/preview.txt", dir) >= (int)sizeof path ||
                 write_text_preview(path, rec) != 0) {
                 g_failed = 1;

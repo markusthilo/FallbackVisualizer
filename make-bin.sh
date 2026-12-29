@@ -10,6 +10,7 @@ BUILD_DEB=0
 usage() {
 	cat <<EOF
 Build FallbackVisualizer modules and fv-process.
+Needs gcc, make, rustc, SQLite, and zlib.
 
   $0
   $0 --deb     then build a Debian package into dist/ (needs dpkg-deb)

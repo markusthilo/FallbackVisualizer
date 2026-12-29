@@ -1,4 +1,4 @@
-.TH FALLBACKVIS 1 "25 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
+.TH FALLBACKVIS 1 "29 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
 .SH NAME
 fallbackvis \- review a processed FallbackVisualizer case in a browser
 .SH SYNOPSIS
@@ -21,16 +21,36 @@ Several browsers can use the same server at once.
 .PP
 The case folder is mounted at
 .IR /work .
-It must already contain the exports, module results, and per-partition
-files/folder trees written by
+It must already contain
+.IR case.json ,
+.IR process.json ,
+and at least one partition folder with
+.IR files.json ,
+.IR process.json ,
+and
+.IR export/ ,
+as written by
 .BR fallbackproc (1).
 Image folders are not mounted.
 On start,
 .B fallbackvis
 builds the review database from those case files.
+It does not run the artefact modules again.
 Use
 .B fallbackproc
 to create and fill a case.
+.PP
+The page lists the artefacts as a table, a gallery, a timeline, or a
+files/folder tree, and draws them as a chart over time, on a map, or as a
+graph of who communicated with whom.
+A click in the chart or the graph limits the list to that span or those
+parties.
+The map uses country outlines stored with the page and needs no network.
+The detail panel shows an artefact with the viewer its decoder names:
+picture, audio, video, PDF, web page, e-mail, table, record, text, or bytes.
+A web page from the evidence is shown without scripts and without access to
+the network.
+The CSV link downloads the filtered list with every decoded field.
 .PP
 When processing of that case has finished and a
 .B fallbackproc
@@ -46,7 +66,7 @@ The review page follows a forensic layout in the browser: a result
 tree, a table, a gallery, a timeline, a file browser, a data-source
 summary, and a content viewer.
 The review page can assemble any combination of partitions for the
-table, gallery, timeline, and files/folder tree.
+table, gallery, timeline, files/folder tree, chart, map, and graph.
 .PP
 If the container image is missing, the starter builds it from the
 installed
@@ -81,11 +101,21 @@ Installed container sources, helper script, LICENSE, and DISCLAIMER.
 .I CASE_FOLDER/case.json
 Case metadata written by processing.
 .TP
+.I CASE_FOLDER/process.json
+Processing status for the whole case.
+This file must be present before review starts.
+.TP
 .I CASE_FOLDER/tree.json
 Files/folder tree for review.
 .TP
 .I CASE_FOLDER/<image>/<partition>/export
 Complete FallbackMounter export of that partition.
+.TP
+.I CASE_FOLDER/<image>/<partition>/files.json
+Files/folder tree of that partition.
+.TP
+.I CASE_FOLDER/<image>/<partition>/process.json
+Processing status of that partition.
 .SH SEE ALSO
 .BR fallbackproc (1),
 .BR fallbackmounter (1),

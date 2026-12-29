@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 fn info() {
     println!(
-        "{{\"name\":\"mac-hit\",\"main_category\":\"Analysis\",\"sub_category\":\"Keyword\",\"artefact_type\":\"mac-hit\",\"description\":\"MAC address found in a text file.\",\"version\":\"1\"}}"
+        "{{\"name\":\"mac-hit\",\"main_category\":\"Analysis\",\"sub_category\":\"Keyword\",\"artefact_type\":\"mac-hit\",\"description\":\"MAC address found in a text file.\",\"version\":\"1\",\"view\":\"text\"}}"
     );
 }
 

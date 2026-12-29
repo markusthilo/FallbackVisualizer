@@ -71,6 +71,7 @@ int fv_module_main(int argc, char **argv, const fv_module *mod)
         info_str("artefact_type", mod->artefact_type, &first);
         info_str("description", mod->description ? mod->description : "", &first);
         info_str("version", mod->version ? mod->version : "1", &first);
+        info_str("view", mod->view ? mod->view : "", &first);
         fputs("}\n", stdout);
         return 0;
     }

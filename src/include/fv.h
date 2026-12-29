@@ -80,11 +80,52 @@ typedef struct fv_module {
     int (*accept)(const fv_record *rec);
     void (*enrich)(const fv_record *rec, fv_attrs *attrs);
     int (*run)(const char *export_root, const struct fv_module *mod);
+    /* How the review page shows a hit: image, audio, video, text, pdf, html,
+     * record, table, email, or hex. NULL picks one from the leading bytes. */
+    const char *view;
 } fv_module;
+
+/*
+ * A decoder often finds many entries inside one file: one visit in a history
+ * database, one value in a registry hive. Each entry is its own hit. It keeps
+ * the path of the file it came from and carries its own name, time, and text.
+ */
+typedef struct fv_hit {
+    const char *name;  /* label of this hit; the file name when NULL */
+    const char *view;  /* view kind of this hit; the module view when NULL */
+    const char *text;  /* decoded text, written to preview.txt and searched */
+    const char *table; /* table.json body built with fv_table_json */
+    long long time;    /* unix seconds of the event this hit describes */
+    int has_time;
+    int entry;         /* 1 when the hit is an entry from inside the file */
+} fv_hit;
 
 int fv_module_main(int argc, char **argv, const fv_module *mod);
 void fv_emit(const fv_module *mod, const fv_record *rec, const char *attributes_json);
+void fv_emit_hit(const fv_module *mod, const fv_record *rec, fv_attrs *attrs, const fv_hit *hit);
 void fv_enrich_metadata(const fv_record *rec, fv_attrs *attrs);
+
+/*
+ * What a decoder found is usually wanted twice: as an attribute to filter and
+ * sort on, and as a line of text to search. These add both. Either target may
+ * be NULL, and an empty value adds nothing.
+ */
+struct fv_buf;
+void fv_note(fv_attrs *attrs, struct fv_buf *text, const char *key, const char *value);
+void fv_note_i64(fv_attrs *attrs, struct fv_buf *text, const char *key, long long value);
+void fv_note_time(fv_attrs *attrs, struct fv_buf *text, const char *key, long long unix_seconds);
+/* Emit an entry from inside rec. when is NULL if the entry carries no time of its own. */
+void fv_emit_entry(const fv_module *mod, const fv_record *rec, fv_attrs *attrs, struct fv_buf *text, const char *name,
+                   const long long *when);
+
+/* Rows shown as a grid in the Preview tab. Rows past the cap are counted, not kept. */
+typedef struct fv_table fv_table;
+
+fv_table *fv_table_new(size_t columns, const char *const *names);
+void fv_table_row(fv_table *table, const char *const *cells);
+size_t fv_table_rows(const fv_table *table);
+const char *fv_table_json(fv_table *table);
+void fv_table_free(fv_table *table);
 
 int fv_walk(const char *export_root, int (*cb)(const fv_record *rec, void *user), void *user);
 const char *fv_walk_error(void);
@@ -95,7 +136,9 @@ void fv_work_set(const char *work_root);
 const char *fv_work_root(void);
 int fv_work_failed(void);
 int fv_work_write(const fv_module *mod, const fv_record *rec, const char *json_line);
+int fv_work_write_hit(const fv_module *mod, const fv_record *rec, const char *json_line, const fv_hit *hit);
 int fv_is_text(const fv_record *rec);
+int fv_is_file(const fv_record *rec);
 
 unsigned char *fv_read_content(const fv_record *rec, size_t limit, size_t *out_len);
 

@@ -47,6 +47,7 @@ int main(int argc, char **argv)
         .artefact_type = "png-image",
         .description = "PNG image identified by its signature, with the IHDR geometry.",
         .version = "1",
+        .view = "image",
         .accept = accept,
         .enrich = enrich,
     };

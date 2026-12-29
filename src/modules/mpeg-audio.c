@@ -19,6 +19,7 @@ int main(int argc, char **argv)
         .artefact_type = "mpeg-audio",
         .description = "MPEG audio identified by an ID3v2 tag or a frame header, with the text frames that fit.",
         .version = "1",
+        .view = "audio",
         .accept = accept,
         .enrich = enrich,
     };

@@ -32,6 +32,7 @@ struct modinfo {
     char *artefact_type;
     char *description;
     char *version;
+    char *view;
 };
 
 static int cap_add(struct cap *c, const char *s, size_t n, size_t limit)
@@ -211,6 +212,7 @@ static void free_mod(struct modinfo *m)
     free(m->artefact_type);
     free(m->description);
     free(m->version);
+    free(m->view);
 }
 
 static char *dup_field(const fv_json *obj, const char *key)
@@ -291,6 +293,7 @@ static int load_modules(struct modinfo **out, size_t *out_n)
         info.artefact_type = dup_field(json, "artefact_type");
         info.description = dup_field(json, "description");
         info.version = dup_field(json, "version");
+        info.view = dup_field(json, "view");
         fv_json_free(json);
         cap_free(&outcap);
         cap_free(&errcap);
@@ -371,6 +374,8 @@ static void print_modules(const struct modinfo *mods, size_t n)
         json_str(m->version);
         fputs(",\"binary\":", stdout);
         json_str(m->base);
+        fputs(",\"view\":", stdout);
+        json_str(m->view ? m->view : "");
         fputc('}', stdout);
     }
     fputs("]\n", stdout);
@@ -433,7 +438,7 @@ static char *read_preview_text(const char *work_path)
         return NULL;
     }
     size = ftell(fp);
-    if (size < 0 || size > 64 * 1024) {
+    if (size < 0 || size > 1024 * 1024) {
         fclose(fp);
         return NULL;
     }

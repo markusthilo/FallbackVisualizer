@@ -11,8 +11,18 @@ const state = {
   files: null,
   tree: null,
   filePath: "/",
-  viewer: "preview",
-  filter: { main: "", sub: "", type: "", tag: "" },
+  viewer: { tab: "preview", hexOffset: 0, tableFilter: "" },
+  filter: { main: "", sub: "", type: "", tag: "", from: null, to: null, party: "", peer: "" },
+  sort: "tree",
+  detailView: null,
+  detailKey: "",
+  detailToken: 0,
+  detailTall: false,
+  vizData: null,
+  vizWant: "",
+  vizKey: "",
+  vizHandle: null,
+  mapFocus: null,
   offset: 0,
   limit: 100,
   total: 0,
@@ -106,8 +116,156 @@ function sumTypes(predicate) {
   return state.modules.reduce((sum, mod) => (predicate(mod) ? sum + countOf(mod.artefact_type) : sum), 0);
 }
 
-function isImageRow(row) {
-  return ["jpeg-image", "png-image", "exif", "thumbnail-cache"].includes(row.artefact_type);
+const VIZ_VIEWS = ["chart", "map", "graph"];
+const VIEWS = ["table", "gallery", "timeline", "files", "chart", "map", "graph"];
+
+/* The view kind a module declares for its artefact type: image, audio, video, text, pdf, html, record, table, email or hex. */
+function kindOf(row) {
+  const mod = state.modules.find((item) => item.artefact_type === row.artefact_type);
+  return (mod && mod.view) || "hex";
+}
+
+function emptyFilter() {
+  return { main: "", sub: "", type: "", tag: "", from: null, to: null, party: "", peer: "" };
+}
+
+/* The query string of the current filter. skip names the parts a view does not narrow by. */
+function filterParams(skip = {}) {
+  const params = new URLSearchParams();
+  ["main", "sub", "type", "tag"].forEach((name) => {
+    if (state.filter[name]) params.set(name, state.filter[name]);
+  });
+  if (!skip.time && state.filter.from !== null) params.set("from", String(state.filter.from));
+  if (!skip.time && state.filter.to !== null) params.set("to", String(state.filter.to));
+  if (!skip.party && state.filter.party) params.set("party", state.filter.party);
+  if (!skip.party && state.filter.peer) params.set("peer", state.filter.peer);
+  const query = document.getElementById("q").value.trim();
+  if (query) params.set("q", query);
+  if (state.assembly.length) params.set("partitions", state.assembly.join(","));
+  return params;
+}
+
+function effectiveSort() {
+  if (state.sort !== "tree") return state.sort;
+  return state.view === "timeline" || state.view === "chart" ? "timeline" : "tree";
+}
+
+/* Decoded attributes that come first when one artefact type is listed with its own columns. */
+const COLUMN_ORDER = ["from", "to", "direction", "subject", "title", "url", "keyword", "currency", "wallet_kind", "body",
+  "text", "author", "pages", "duration", "seconds", "program", "target", "encrypted_format", "detected", "extension",
+  "latitude", "longitude"];
+
+function typedColumns(rows) {
+  const seen = new Map();
+  rows.forEach((row) => {
+    const attrs = row.attributes || {};
+    Object.keys(attrs).forEach((key) => {
+      // A flag that is off in every listed row is not worth a column.
+      if (FV.genericKeys.has(key) || key === "event" || attrs[key] === null || attrs[key] === "" || attrs[key] === false) return;
+      seen.set(key, (seen.get(key) || 0) + 1);
+    });
+  });
+  const rank = (key) => {
+    const at = COLUMN_ORDER.indexOf(key);
+    return at < 0 ? COLUMN_ORDER.length : at;
+  };
+  return [...seen.keys()].sort((a, b) => rank(a) - rank(b) || seen.get(b) - seen.get(a) || a.localeCompare(b)).slice(0, 6);
+}
+
+function cellText(value) {
+  if (value === null || value === undefined) return "";
+  const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  return text.length > 140 ? `${text.slice(0, 139)}…` : text;
+}
+
+function labelOf(key) {
+  const text = String(key).replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function renderChips() {
+  const host = document.getElementById("chips");
+  const chips = [];
+  if (state.filter.from !== null && state.filter.to !== null) {
+    chips.push(["time", `Time ${fmtTime(state.filter.from)} to ${fmtTime(state.filter.to)}`]);
+  }
+  if (state.filter.party && state.filter.peer) chips.push(["party", `Between ${state.filter.party} and ${state.filter.peer}`]);
+  else if (state.filter.party) chips.push(["party", `With ${state.filter.party}`]);
+  if (state.filter.tag) chips.push(["tag", `Tag ${state.filter.tag}`]);
+  host.hidden = !chips.length;
+  host.innerHTML = chips.map(([name, text]) => `<span class="chip">${esc(text)}
+    <button type="button" class="quiet" data-act="chip-clear" data-chip="${name}" aria-label="Remove filter: ${esc(text)}">×</button></span>`).join("");
+}
+
+function dropViz() {
+  if (state.vizHandle && state.vizHandle.destroy) state.vizHandle.destroy();
+  state.vizHandle = null;
+  state.vizKey = "";
+}
+
+async function applyFilter() {
+  state.offset = 0;
+  await loadArtefacts();
+  showError(null);
+  render();
+}
+
+/* The chart, map or graph above the list. It is rebuilt only when its data changed, so panning and layout survive other updates. */
+function renderViz() {
+  const host = document.getElementById("viz");
+  const list = document.getElementById("table");
+  const item = currentCase();
+  const on = VIZ_VIEWS.includes(state.view) && Boolean(state.vizData) && Boolean(item) && item.status !== "running";
+  list.hidden = on && state.view === "map";
+  if (!on) {
+    dropViz();
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  host.hidden = false;
+  host.className = `viz viz-${state.view}`;
+  const picked = { party: state.filter.party, peer: state.filter.peer };
+  if (state.vizKey === state.vizWant) {
+    if (state.view === "graph" && state.vizHandle && state.vizHandle.repaint) state.vizHandle.repaint(picked);
+  } else {
+    dropViz();
+    state.vizKey = state.vizWant;
+    if (state.view === "chart") {
+      const range = state.filter.from !== null && state.filter.to !== null ? { from: state.filter.from, to: state.filter.to } : null;
+      FV.chart(host, state.vizData, {
+        range,
+        onRange: (from, to) => {
+          state.filter.from = from;
+          state.filter.to = to;
+          applyFilter().catch(showError);
+        },
+      });
+    } else if (state.view === "map") {
+      state.vizHandle = FV.map(host, state.vizData.points || [], {
+        onOpen: (id) => openArtefact(id).catch(showError),
+      });
+    } else {
+      state.vizHandle = FV.graph(host, state.vizData, {
+        picked,
+        onParty: (party) => {
+          const same = state.filter.party === party && !state.filter.peer;
+          state.filter.party = same ? "" : party;
+          state.filter.peer = "";
+          applyFilter().catch(showError);
+        },
+        onPair: (party, peer) => {
+          state.filter.party = party;
+          state.filter.peer = peer;
+          applyFilter().catch(showError);
+        },
+      });
+    }
+  }
+  if (state.view === "map" && state.mapFocus && state.vizHandle && state.vizHandle.focus) {
+    state.vizHandle.focus(state.mapFocus.lat, state.mapFocus.lon);
+    state.mapFocus = null;
+  }
 }
 
 function renderImages() {}
@@ -281,12 +439,18 @@ function renderTable() {
   const host = document.getElementById("table");
   const item = currentCase();
   const summary = document.getElementById("summary");
-  document.getElementById("view-table").classList.toggle("active", state.view === "table");
-  document.getElementById("view-gallery").classList.toggle("active", state.view === "gallery");
-  document.getElementById("view-timeline").classList.toggle("active", state.view === "timeline");
-  document.getElementById("view-files").classList.toggle("active", state.view === "files");
+  VIEWS.forEach((name) => {
+    const button = document.getElementById(`view-${name}`);
+    button.classList.toggle("active", state.view === name);
+    button.setAttribute("aria-pressed", state.view === name ? "true" : "false");
+  });
   const report = document.getElementById("report");
   report.href = item ? `/api/cases/${item.id}/report` : "#";
+  const exportLink = document.getElementById("export");
+  const exportParams = filterParams();
+  if (state.view === "graph") exportParams.set("linked", "1");
+  exportParams.set("sort", effectiveSort());
+  exportLink.href = item ? `/api/cases/${item.id}/export.csv?${exportParams.toString()}` : "#";
   if (!item) {
     summary.textContent = "";
     host.innerHTML = '<p class="empty">This case folder has no review data yet. Process it with fallbackproc first.</p>';
@@ -297,14 +461,21 @@ function renderTable() {
     host.innerHTML = '<p class="empty">This case is being processed. Other clients can still open finished cases.</p>';
     return;
   }
-  summary.textContent = `${state.total} shown in this filter`;
-  if (!state.rows.length) {
+  summary.textContent = `${state.total} in this filter`;
+  if (state.view === "map") {
+    const shown = state.vizData ? (state.vizData.points || []).length : 0;
+    const total = state.vizData ? state.vizData.total : 0;
+    summary.textContent = shown < total ? `${shown} of ${total} positions shown` : shown === 1 ? "1 position" : `${shown} positions`;
+    host.innerHTML = "";
+    return;
+  }
+  if (!state.rows.length && state.view !== "files") {
     host.innerHTML = '<p class="empty">No artefacts in this filter. Process the case if it is still new.</p>';
     return;
   }
   if (state.view === "gallery") {
     const cards = state.rows.map((row) => {
-      const preview = isImageRow(row) ? `<img src="/api/artefacts/${row.id}/preview" alt="">` : `<span>${esc(row.artefact_type)}</span>`;
+      const preview = kindOf(row) === "image" ? `<img loading="lazy" src="/api/artefacts/${row.id}/preview" alt="">` : `<span>${esc(row.artefact_type)}</span>`;
       return `<button type="button" class="card ${state.detail && state.detail.id === row.id ? "selected" : ""}" data-act="open" data-id="${row.id}">
         <div class="thumb">${preview}</div>
         <small>${esc(row.name || row.source_path || "")}</small>
@@ -344,22 +515,39 @@ function renderTable() {
         ${group.rows.map((row) => `<button type="button" class="event ${state.detail && state.detail.id === row.id ? "selected" : ""}" data-act="open" data-id="${row.id}">
           <span class="mono">${esc(fmtTime(row.mtime) || "—")}</span>
           <b>${esc(row.name || row.source_path || row.artefact_type)}</b>
-          <small>${esc(row.artefact_type)} · ${esc(row.source_path || "")}</small>
+          <small>${row.event ? `${esc(row.event)} · ` : ""}${esc(row.artefact_type)} · ${esc(row.source_path || "")}</small>
         </button>`).join("")}
       </section>`).join("")}</div>${pagerHtml()}`;
     return;
   }
-  const rows = state.rows.map((row) => `<tr class="hit ${state.detail && state.detail.id === row.id ? "selected" : ""}" data-act="open" data-id="${row.id}">
+  const selected = (row) => (state.detail && state.detail.id === row.id ? "selected" : "");
+  const when = (row) => `<td class="mono">${esc(fmtTime(row.mtime))}${row.event ? `<small class="event-name">${esc(row.event)}</small>` : ""}</td>`;
+  if (state.filter.type) {
+    // One artefact type is listed: what its decoder found becomes the columns.
+    const columns = typedColumns(state.rows);
+    const rows = state.rows.map((row) => `<tr class="hit ${selected(row)}" data-act="open" data-id="${row.id}" tabindex="0">
+      ${when(row)}
+      <td>${esc(row.name || "")}</td>
+      ${columns.map((key) => `<td>${esc(cellText((row.attributes || {})[key]))}</td>`).join("")}
+      <td class="path">${esc(row.source_path || "")}</td>
+    </tr>`).join("");
+    host.innerHTML = `<table>
+      <thead><tr><th>Time</th><th>Name</th>${columns.map((key) => `<th>${esc(labelOf(key))}</th>`).join("")}<th>Source</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>${pagerHtml()}`;
+    return;
+  }
+  const rows = state.rows.map((row) => `<tr class="hit ${selected(row)}" data-act="open" data-id="${row.id}" tabindex="0">
     <td>${esc(row.main_category)} / ${esc(row.sub_category)}</td>
     <td>${esc(row.artefact_type)}</td>
-    <td class="path">${esc(row.source_path || row.name || "")}</td>
-    <td>${esc(row.volume || "")}</td>
+    <td>${esc(row.name || "")}</td>
+    <td class="path">${esc(row.source_path || "")}</td>
     <td>${esc(row.partition || "")}</td>
     <td>${esc(fmtSize(row.size))}</td>
-    <td class="mono">${esc(fmtTime(row.mtime))}</td>
+    ${when(row)}
   </tr>`).join("");
   host.innerHTML = `<table>
-    <thead><tr><th>Category</th><th>Type</th><th>Path</th><th>Volume</th><th>Partition</th><th>Size</th><th>Modified</th></tr></thead>
+    <thead><tr><th>Category</th><th>Type</th><th>Name</th><th>Source</th><th>Partition</th><th>Size</th><th>Time</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>${pagerHtml()}`;
 }
@@ -367,71 +555,56 @@ function renderTable() {
 async function renderDetail() {
   const host = document.getElementById("detail");
   const row = state.detail;
+  // With an artefact open, the chart or graph above the list gives up part of its height.
+  document.querySelector("main").classList.toggle("has-detail", Boolean(row));
   if (!row) {
     host.innerHTML = "";
+    host.className = "detail";
+    state.detailKey = "";
     return;
   }
-  const fields = [
-    ["Partition", row.partition],
-    ["Volume", row.volume],
-    ["Path", row.source_path],
-    ["Name", row.name],
-    ["Work", row.work_path],
-    ["Meta", row.meta_path],
-    ["Content", row.content_path],
-    ["Size", row.size == null ? "" : `${row.size} bytes (${fmtSize(row.size)})`],
-    ["Modified", fmtTime(row.mtime)],
-    ["MD5", row.md5],
-    ["SHA1", row.sha1],
-  ];
-  const attrs = row.attributes && typeof row.attributes === "object" ? row.attributes : {};
-  Object.keys(attrs).sort().forEach((key) => {
-    const value = attrs[key];
-    fields.push([key, typeof value === "object" ? JSON.stringify(value) : String(value)]);
-  });
-  let preview = "";
-  if (isImageRow(row)) {
-    preview = `<img class="preview" src="/api/artefacts/${row.id}/preview" alt="">`;
-  } else if (row.artefact_type === "mpeg-audio") {
-    preview = `<audio controls src="/api/artefacts/${row.id}/preview"></audio>`;
-  }
-  let text = "";
-  let hex = "";
-  try {
-    const textResp = await fetch(`/api/artefacts/${row.id}/text`);
-    if (textResp.ok) text = await textResp.text();
-  } catch (error) {
-    text = "";
-  }
-  try {
-    const hexResp = await fetch(`/api/artefacts/${row.id}/hex`);
-    if (hexResp.ok) hex = await hexResp.text();
-  } catch (error) {
-    hex = "";
-  }
+  const view = state.detailView;
   const tags = row.tags || [];
-  const tab = state.viewer || "preview";
-  let pane = "";
-  if (tab === "preview") pane = preview || '<p class="hint">No application preview for this item.</p>';
-  else if (tab === "text") pane = text ? `<pre class="viewer">${esc(text)}</pre>` : '<p class="hint">No extracted text.</p>';
-  else if (tab === "hex") pane = hex ? `<pre class="viewer hex">${esc(hex)}</pre>` : '<p class="hint">No hex dump.</p>';
-  else pane = `<dl>${fields.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value || "")}</dd>`).join("")}</dl>`;
+  const tab = state.viewer.tab || "preview";
+  // Rebuilding the panel would restart a playing video and drop what was typed, so it is done only on a change.
+  const key = JSON.stringify([row.id, tab, state.viewer.hexOffset, tags, state.detailTall, state.tagNames]);
+  if (key === state.detailKey) return;
+  state.detailKey = key;
+  state.detailToken += 1;
+  const token = state.detailToken;
+  const entry = Boolean(view && view.entry);
+  const hasContent = Boolean(view ? view.content : row.content_path);
+  const tabButton = (name, label) => `<button type="button" class="quiet ${tab === name ? "active" : ""}" data-act="viewer" data-tab="${name}" aria-pressed="${tab === name}">${label}</button>`;
+  host.className = `detail ${state.detailTall ? "tall" : ""}`;
   host.innerHTML = `<div class="crumb">${esc(row.main_category)} / ${esc(row.sub_category)} / ${esc(row.artefact_type)}</div>
     <h3>${esc(row.name || row.source_path || "Artefact")}</h3>
     <div class="detail-actions">
-      <button type="button" class="quiet ${tab === "preview" ? "active" : ""}" data-act="viewer" data-tab="preview">Preview</button>
-      <button type="button" class="quiet ${tab === "text" ? "active" : ""}" data-act="viewer" data-tab="text">Text</button>
-      <button type="button" class="quiet ${tab === "hex" ? "active" : ""}" data-act="viewer" data-tab="hex">Hex</button>
-      <button type="button" class="quiet ${tab === "metadata" ? "active" : ""}" data-act="viewer" data-tab="metadata">Metadata</button>
+      ${tabButton("preview", "Preview")}${tabButton("text", "Text")}${tabButton("hex", "Hex")}${tabButton("metadata", "Metadata")}
+      <span class="gap"></span>
+      ${entry ? `<button type="button" class="quiet" data-act="open-file" data-id="" data-partition="${esc(row.partition || "")}" data-path="${esc(row.source_path || "")}">Open source file</button>` : ""}
+      ${hasContent ? `<a class="quiet-link" href="/api/artefacts/${row.id}/content" download>Download${entry ? " source file" : ""}</a>` : ""}
+      <button type="button" class="quiet" data-act="detail-size">${state.detailTall ? "Smaller" : "Larger"}</button>
+      <button type="button" class="quiet" data-act="detail-close">Close</button>
     </div>
     <div class="detail-actions">
-      <select id="tag-name">${state.tagNames.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}<option value="__new__">New tag…</option></select>
-      <input id="tag-comment" type="text" placeholder="Comment" maxlength="200">
+      <select id="tag-name" aria-label="Tag">${state.tagNames.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}<option value="__new__">New tag…</option></select>
+      <input id="tag-comment" type="text" placeholder="Comment" maxlength="200" aria-label="Comment for the tag">
       <button type="button" data-act="tag" data-id="${row.id}">Tag</button>
       <button type="button" class="quiet" data-act="bookmark" data-id="${row.id}">Bookmark</button>
     </div>
     ${tags.length ? `<p class="hint">${tags.map((item) => `${esc(item.name)}${item.comment ? ": " + esc(item.comment) : ""} <button type="button" class="quiet" data-act="untag" data-id="${row.id}" data-tag="${esc(item.name)}">Remove</button>`).join(" · ")}</p>` : ""}
-    ${pane}`;
+    <div id="pane" class="pane"><p class="hint">Loading…</p></div>`;
+  const pane = document.createElement("div");
+  pane.id = "pane";
+  pane.className = "pane";
+  try {
+    await FV.renderViewer(pane, row, view, state.viewer);
+  } catch (error) {
+    pane.innerHTML = `<p class="hint">This item could not be shown: ${esc(error.message || String(error))}</p>`;
+  }
+  if (token !== state.detailToken) return;
+  const old = host.querySelector("#pane");
+  if (old) old.replaceWith(pane);
 }
 
 function render() {
@@ -443,6 +616,8 @@ function render() {
   renderTags();
   renderBookmarks();
   renderTree();
+  renderChips();
+  renderViz();
   renderTable();
   renderDetail();
 }
@@ -472,30 +647,29 @@ async function loadArtefacts() {
     state.rows = [];
     state.total = 0;
     state.counts = {};
+    state.vizData = null;
     const marks = await api(`/api/cases/${state.caseId}/bookmarks`);
     state.bookmarks = marks.bookmarks;
     return;
   }
-  const params = new URLSearchParams();
-  if (state.filter.main) params.set("main", state.filter.main);
-  if (state.filter.sub) params.set("sub", state.filter.sub);
-  if (state.filter.type) params.set("type", state.filter.type);
-  if (state.filter.tag) params.set("tag", state.filter.tag);
-  const query = document.getElementById("q").value.trim();
-  if (query) params.set("q", query);
+  const params = filterParams();
+  // Under the graph the list holds what the graph is drawn from: items with a sender and a recipient.
+  if (state.view === "graph") params.set("linked", "1");
   params.set("offset", String(state.offset));
   params.set("limit", String(state.view === "gallery" ? 60 : state.limit));
-  params.set("sort", state.view === "timeline" ? "timeline" : "tree");
+  params.set("sort", effectiveSort());
   const countParams = new URLSearchParams();
-  if (state.assembly.length) {
-    params.set("partitions", state.assembly.join(","));
-    countParams.set("partitions", state.assembly.join(","));
-  }
+  if (state.assembly.length) countParams.set("partitions", state.assembly.join(","));
+  // The chart spans all times and the graph all parties, so a selection made in them does not shrink them.
+  let vizQuery = "";
+  if (state.view === "chart") vizQuery = `histogram?${filterParams({ time: true }).toString()}`;
+  else if (state.view === "map") vizQuery = `map?${filterParams().toString()}`;
+  else if (state.view === "graph") vizQuery = `graph?${filterParams({ party: true }).toString()}`;
   const countQuery = countParams.toString();
   const fileParams = new URLSearchParams();
   fileParams.set("path", state.filePath || "/");
   if (state.assembly.length) fileParams.set("partitions", state.assembly.join(","));
-  const [counts, page, marks, tagged, summary, files, tree] = await Promise.all([
+  const [counts, page, marks, tagged, summary, files, tree, viz] = await Promise.all([
     api(`/api/cases/${state.caseId}/counts${countQuery ? `?${countQuery}` : ""}`),
     api(`/api/cases/${state.caseId}/artefacts?${params.toString()}`),
     api(`/api/cases/${state.caseId}/bookmarks`),
@@ -503,7 +677,15 @@ async function loadArtefacts() {
     api(`/api/cases/${state.caseId}/summary${countQuery ? `?${countQuery}` : ""}`),
     api(`/api/cases/${state.caseId}/files?${fileParams.toString()}`),
     api(`/api/cases/${state.caseId}/tree${countQuery ? `?${countQuery}` : ""}`),
+    vizQuery ? api(`/api/cases/${state.caseId}/${vizQuery}`) : Promise.resolve(null),
   ]);
+  state.vizData = viz;
+  if (viz) {
+    const size = viz.buckets ? [viz.total, viz.buckets.length, state.filter.from, state.filter.to]
+      : viz.points ? [viz.total, viz.points.length]
+        : [viz.parties, viz.edges.length, viz.edges.reduce((sum, edge) => sum + edge.n, 0)];
+    state.vizWant = `${vizQuery}|${size.join(",")}`;
+  }
   state.counts = counts.counts;
   state.rows = page.artefacts;
   state.total = page.total;
@@ -520,16 +702,32 @@ async function loadArtefacts() {
   }
 }
 
-async function openArtefact(id) {
-  state.detail = await api(`/api/artefacts/${id}`);
+async function showArtefact(row) {
+  let view = null;
+  try {
+    const response = await fetch(`/api/artefacts/${row.id}/view`);
+    if (response.ok) view = await response.json();
+  } catch (error) {
+    view = null;
+  }
+  if (!state.detail || state.detail.id !== row.id) {
+    state.viewer.hexOffset = 0;
+    state.viewer.tableFilter = "";
+  }
+  state.detail = row;
+  state.detailView = view;
   render();
+}
+
+async function openArtefact(id) {
+  await showArtefact(await api(`/api/artefacts/${id}`));
 }
 
 async function selectCase(id) {
   state.caseId = id;
   state.offset = 0;
   state.detail = null;
-  state.filter = { main: "", sub: "", type: "", tag: "" };
+  state.filter = emptyFilter();
   state.filePath = "/";
   await loadArtefacts();
   render();
@@ -600,29 +798,44 @@ async function boot() {
   }
 }
 
-document.getElementById("view-table").addEventListener("click", async () => {
-  state.view = "table";
-  state.offset = 0;
-  await loadArtefacts();
-  render();
+VIEWS.forEach((name) => {
+  document.getElementById(`view-${name}`).addEventListener("click", async () => {
+    state.view = name;
+    state.offset = 0;
+    try {
+      await loadArtefacts();
+      showError(null);
+      render();
+    } catch (error) {
+      showError(error);
+    }
+  });
 });
-document.getElementById("view-gallery").addEventListener("click", async () => {
-  state.view = "gallery";
-  state.offset = 0;
-  await loadArtefacts();
-  render();
+
+document.getElementById("sort").addEventListener("change", (event) => {
+  state.sort = event.target.value;
+  applyFilter().catch(showError);
 });
-document.getElementById("view-timeline").addEventListener("click", async () => {
-  state.view = "timeline";
-  state.offset = 0;
-  await loadArtefacts();
-  render();
+
+let resizeTimer = 0;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (state.view !== "chart") return;
+    state.vizKey = "";
+    renderViz();
+  }, 150);
 });
-document.getElementById("view-files").addEventListener("click", async () => {
-  state.view = "files";
-  state.offset = 0;
-  await loadArtefacts();
-  render();
+
+document.body.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  if (event.target.id === "hex-offset") {
+    const jump = document.querySelector('[data-act="hex-jump"]');
+    if (jump) jump.click();
+    return;
+  }
+  const row = event.target.closest('tr[data-act="open"]');
+  if (row) row.click();
 });
 
 document.getElementById("q").addEventListener("input", () => {
@@ -680,8 +893,56 @@ document.body.addEventListener("click", async (event) => {
       return;
     }
     if (act === "viewer") {
-      state.viewer = button.dataset.tab || "preview";
+      state.viewer.tab = button.dataset.tab || "preview";
       render();
+      return;
+    }
+    if (act === "hex-go" || act === "hex-jump") {
+      let offset = Number(button.dataset.offset || 0);
+      if (act === "hex-jump") {
+        const text = (document.getElementById("hex-offset").value || "").trim().toLowerCase();
+        offset = text.startsWith("0x") ? parseInt(text.slice(2), 16) : parseInt(text, 10);
+        if (!Number.isFinite(offset) || offset < 0) throw new Error("The offset must be a number, decimal or 0x hexadecimal.");
+      }
+      state.viewer.hexOffset = Math.floor(offset / 16) * 16;
+      render();
+      showError(null);
+      return;
+    }
+    if (act === "detail-size") {
+      state.detailTall = !state.detailTall;
+      render();
+      return;
+    }
+    if (act === "detail-close") {
+      state.detail = null;
+      state.detailView = null;
+      render();
+      return;
+    }
+    if (act === "chip-clear") {
+      if (button.dataset.chip === "time") {
+        state.filter.from = null;
+        state.filter.to = null;
+      } else if (button.dataset.chip === "party") {
+        state.filter.party = "";
+        state.filter.peer = "";
+      } else {
+        state.filter.tag = "";
+      }
+      await applyFilter();
+      return;
+    }
+    if (act === "show-on-map") {
+      const attrs = (state.detail && state.detail.attributes) || {};
+      // The map then shows every position in the case, with this one ringed.
+      state.mapFocus = { lat: attrs.latitude, lon: attrs.longitude };
+      state.filter.main = "";
+      state.filter.sub = "";
+      state.filter.type = "";
+      state.detailTall = false;
+      state.view = "map";
+      await applyFilter();
       return;
     }
     if (act === "files") {
@@ -702,10 +963,10 @@ document.body.addEventListener("click", async (event) => {
     }
     if (act === "filter") {
       state.filter = {
+        ...state.filter,
         main: button.dataset.main || "",
         sub: button.dataset.sub || "",
         type: button.dataset.type || "",
-        tag: state.filter.tag || "",
       };
       state.offset = 0;
       await loadArtefacts();
@@ -731,8 +992,7 @@ document.body.addEventListener("click", async (event) => {
         const params = new URLSearchParams();
         params.set("partition", button.dataset.partition || "");
         params.set("path", button.dataset.path || "");
-        state.detail = await api(`/api/cases/${state.caseId}/open-file?${params.toString()}`);
-        render();
+        await showArtefact(await api(`/api/cases/${state.caseId}/open-file?${params.toString()}`));
       }
       showError(null);
       return;

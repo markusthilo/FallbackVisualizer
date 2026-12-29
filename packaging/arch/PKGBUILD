@@ -4,7 +4,7 @@
 # Dry run: ./packaging/arch/push-aur.sh --dry-run
 
 pkgname=fallbackvisualizer-git
-pkgver=0.1.0.r5.g90c2ae4
+pkgver=0.1.0.r6.gbdd29df
 pkgrel=1
 pkgdesc='Web review tool for forensic images'
 arch=('any')
@@ -17,10 +17,11 @@ depends=(
 	'bash'
 	'coreutils'
 )
-makedepends=('git' 'gcc' 'make' 'rust' 'gzip')
+makedepends=('git' 'gcc' 'make' 'rust' 'gzip' 'sqlite' 'zlib')
 optdepends=(
 	'sudo: rootful Podman for NBD image export'
 	'fallbackmounter: export logical data from forensic images'
+	'dislocker: export BitLocker partitions'
 )
 provides=('fallbackvisualizer')
 conflicts=('fallbackvisualizer')

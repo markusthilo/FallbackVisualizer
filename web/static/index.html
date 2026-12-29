@@ -29,17 +29,34 @@
   <main>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search name, path, hash, or extracted text" autocomplete="off">
-      <button id="view-table" type="button" class="quiet">Table</button>
-      <button id="view-gallery" type="button" class="quiet">Gallery</button>
-      <button id="view-timeline" type="button" class="quiet">Timeline</button>
-      <button id="view-files" type="button" class="quiet">Files</button>
+      <div class="views" role="group" aria-label="View">
+        <button id="view-table" type="button" class="quiet">Table</button>
+        <button id="view-gallery" type="button" class="quiet">Gallery</button>
+        <button id="view-timeline" type="button" class="quiet">Timeline</button>
+        <button id="view-files" type="button" class="quiet">Files</button>
+        <button id="view-chart" type="button" class="quiet">Chart</button>
+        <button id="view-map" type="button" class="quiet">Map</button>
+        <button id="view-graph" type="button" class="quiet">Graph</button>
+      </div>
+      <select id="sort" aria-label="Order of the list">
+        <option value="tree">By category</option>
+        <option value="timeline">Newest first</option>
+        <option value="oldest">Oldest first</option>
+        <option value="name">By name</option>
+        <option value="size">Largest first</option>
+      </select>
+      <a id="export" class="quiet-link" href="#" title="Download the artefacts in this filter as CSV">CSV</a>
       <a id="report" class="quiet-link" href="#" target="_blank" rel="noopener">Report</a>
       <span id="summary"></span>
     </div>
+    <div id="chips" class="chips" hidden></div>
+    <div id="viz" class="viz" hidden></div>
     <div id="table" class="table-wrap"></div>
     <section id="detail" class="detail" aria-live="polite"></section>
   </main>
 </div>
+<script src="/static/viewers.js"></script>
+<script src="/static/views.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

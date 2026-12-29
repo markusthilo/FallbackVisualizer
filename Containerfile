@@ -14,6 +14,7 @@ RUN pacman -Syu --noconfirm --needed \
         mbedtls \
         ruby \
         zlib \
+        sqlite \
         zstd \
         sudo \
         util-linux \

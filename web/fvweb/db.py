@@ -140,48 +140,92 @@ def counts(case_id, partitions=None):
             return {row["artefact_type"]: row["n"] for row in cur.fetchall()}
 
 
-def list_artefacts(case_id, main, sub, artefact_type, query, offset, limit, sort, partitions=None, tag=None, path_prefix=None):
+def _like(text):
+    """A LIKE pattern that matches text literally, wherever it occurs."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def artefact_filter(case_id, flt):
+    """The WHERE clause and its parameters for one filter. flt is a dict; absent keys do not filter."""
     where = ["case_id = %s"]
     params = [case_id]
-    _partition_filter(where, params, partitions)
-    if main:
-        where.append("main_category = %s")
-        params.append(main)
-    if sub:
-        where.append("sub_category = %s")
-        params.append(sub)
-    if artefact_type:
-        where.append("artefact_type = %s")
-        params.append(artefact_type)
-    if tag:
+    _partition_filter(where, params, flt.get("partitions"))
+    for column, key in (("main_category", "main"), ("sub_category", "sub"), ("artefact_type", "type")):
+        if flt.get(key):
+            where.append(column + " = %s")
+            params.append(flt[key])
+    if flt.get("tag"):
         where.append(
             "EXISTS (SELECT 1 FROM tags t WHERE t.artefact_id = artefacts.id AND t.case_id = artefacts.case_id AND t.name = %s)"
         )
-        params.append(tag)
-    if path_prefix:
+        params.append(flt["tag"])
+    if flt.get("path"):
         where.append("(source_path = %s OR source_path LIKE %s)")
-        prefix = path_prefix.rstrip("/") or "/"
-        params.extend([prefix, prefix.rstrip("/") + "/%"])
-    if query:
+        prefix = flt["path"].rstrip("/") or "/"
+        params.extend([prefix, _like(prefix.rstrip("/") + "/")[1:]])
+    if flt.get("time_from") is not None:
+        where.append("mtime >= %s")
+        params.append(flt["time_from"])
+    if flt.get("time_to") is not None:
+        where.append("mtime < %s")
+        params.append(flt["time_to"])
+    # One party of a conversation, or the two ends of it in either direction. A party
+    # matches a whole sender or recipient, not a part of one.
+    party = flt.get("party")
+    peer = flt.get("peer")
+
+    def named(field):
+        return "lower(%s) = ANY(regexp_split_to_array(lower(attributes->>'" + field + "'), '\\s*,\\s*'))"
+
+    if party and peer:
+        where.append(
+            "((" + named("from") + " AND " + named("to") + ") OR (" + named("from") + " AND " + named("to") + "))"
+        )
+        params.extend([party, peer, peer, party])
+    elif party:
+        where.append("(" + named("from") + " OR " + named("to") + ")")
+        params.extend([party, party])
+    if flt.get("linked"):
+        where.append("attributes ? 'from' AND attributes ? 'to'")
+    if flt.get("located"):
+        where.append("jsonb_typeof(attributes->'latitude') = 'number' AND jsonb_typeof(attributes->'longitude') = 'number'")
+    if flt.get("query"):
         where.append(
             "(coalesce(name, '') ILIKE %s OR coalesce(source_path, '') ILIKE %s"
             " OR coalesce(md5, '') ILIKE %s OR coalesce(sha1, '') ILIKE %s"
             " OR artefact_type ILIKE %s OR coalesce(volume, '') ILIKE %s"
             " OR coalesce(preview_text, '') ILIKE %s OR attributes::text ILIKE %s)"
         )
-        like = "%" + query + "%"
-        params.extend([like, like, like, like, like, like, like, like])
-    clause = " AND ".join(where)
-    order = "mtime DESC NULLS LAST, id" if sort == "timeline" else "main_category, sub_category, artefact_type, source_path, id"
+        params.extend([_like(flt["query"])] * 8)
+    return " AND ".join(where), params
+
+
+ORDERS = {
+    "tree": "main_category, sub_category, artefact_type, source_path, id",
+    "timeline": "mtime DESC NULLS LAST, id",
+    "oldest": "mtime ASC NULLS LAST, id",
+    "name": "lower(coalesce(name, '')), id",
+    "size": "size DESC NULLS LAST, id",
+}
+
+ROW_COLUMNS = """id, case_id, main_category, sub_category, artefact_type,
+                       volume, source_path, name, meta_path, content_path,
+                       size, md5, sha1, mtime, work_path, partition,
+                       attributes->>'event' AS event"""
+
+
+def list_artefacts(case_id, flt, offset, limit, sort):
+    clause, params = artefact_filter(case_id, flt)
+    order = ORDERS.get(sort, ORDERS["tree"])
+    # The attributes are what a decoder found. They become columns once one artefact type is selected.
+    columns = ROW_COLUMNS + (", attributes" if flt.get("type") else "")
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(f"SELECT count(*)::int AS n FROM artefacts WHERE {clause}", params)
             total = cur.fetchone()["n"]
             cur.execute(
                 f"""
-                SELECT id, case_id, main_category, sub_category, artefact_type,
-                       volume, source_path, name, meta_path, content_path,
-                       size, md5, sha1, mtime, work_path, partition
+                SELECT {columns}
                 FROM artefacts
                 WHERE {clause}
                 ORDER BY {order}
@@ -191,6 +235,182 @@ def list_artefacts(case_id, main, sub, artefact_type, query, offset, limit, sort
             )
             rows = [adapt(row) for row in cur.fetchall()]
     return {"total": total, "offset": offset, "limit": limit, "artefacts": rows}
+
+
+# Times outside this range are unset or damaged clocks. They would stretch the chart to nothing.
+TIME_MIN = 315532800   # 1980-01-01
+TIME_MAX = 4102444800  # 2100-01-01
+BUCKETS = (("hour", 3600), ("day", 86400), ("week", 7 * 86400), ("month", 30 * 86400), ("year", 365 * 86400))
+
+
+def histogram(case_id, flt):
+    """How many artefacts fall into each span of time.
+
+    The bars are split one level below the filter: by main category, by sub
+    category once a main category is chosen, and by artefact type below that.
+    """
+    split = "artefact_type" if flt.get("sub") or flt.get("type") else "sub_category" if flt.get("main") else "main_category"
+    clause, params = artefact_filter(case_id, flt)
+    clause += " AND mtime BETWEEN %s AND %s"
+    params = [*params, TIME_MIN, TIME_MAX]
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT min(mtime) AS lo, max(mtime) AS hi, count(*)::int AS n FROM artefacts WHERE {clause}", params)
+            span = cur.fetchone()
+            if not span["n"]:
+                return {"unit": "day", "buckets": [], "categories": [], "total": 0}
+            width = span["hi"] - span["lo"]
+            unit = BUCKETS[-1][0]
+            for name, seconds in BUCKETS:
+                if width / seconds <= 240:
+                    unit = name
+                    break
+            cur.execute(
+                f"""
+                SELECT extract(epoch FROM date_trunc(%s::text, to_timestamp(mtime) AT TIME ZONE 'UTC'))::bigint AS t,
+                       {split} AS part, count(*)::int AS n
+                FROM artefacts
+                WHERE {clause}
+                GROUP BY 1, 2
+                ORDER BY 1, 2
+                """,
+                [unit, *params],
+            )
+            rows = cur.fetchall()
+    buckets = {}
+    categories = {}
+    for row in rows:
+        item = buckets.setdefault(row["t"], {"t": row["t"], "n": 0, "by": {}})
+        item["n"] += row["n"]
+        item["by"][row["part"]] = row["n"]
+        categories[row["part"]] = categories.get(row["part"], 0) + row["n"]
+    return {
+        "unit": unit,
+        "from": span["lo"],
+        "to": span["hi"],
+        "total": span["n"],
+        "buckets": [buckets[key] for key in sorted(buckets)],
+        "categories": sorted(categories, key=lambda name: -categories[name]),
+    }
+
+
+def map_points(case_id, flt, limit=20000):
+    """Artefacts that carry a position."""
+    clause, params = artefact_filter(case_id, dict(flt, located=True))
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT count(*)::int AS n FROM artefacts WHERE {clause}", params)
+            total = cur.fetchone()["n"]
+            cur.execute(
+                f"""
+                SELECT id, name, artefact_type, mtime,
+                       (attributes->>'latitude')::float8 AS lat,
+                       (attributes->>'longitude')::float8 AS lon
+                FROM artefacts
+                WHERE {clause}
+                ORDER BY mtime NULLS LAST, id
+                LIMIT %s
+                """,
+                [*params, limit],
+            )
+            rows = [
+                adapt(row) for row in cur.fetchall()
+                if -90.0 <= row["lat"] <= 90.0 and -180.0 <= row["lon"] <= 180.0
+            ]
+    return {"total": total, "points": rows}
+
+
+def _parties(text):
+    """The parties named in a from or to attribute. Several recipients are separated by commas."""
+    seen = []
+    for part in (text or "").split(","):
+        name = " ".join(part.split())
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def graph(case_id, flt, max_nodes=150):
+    """Who communicated with whom: one edge per pair, weighted by the number of messages, calls and mails."""
+    clause, params = artefact_filter(case_id, flt)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT attributes->>'from' AS f, attributes->>'to' AS t, artefact_type,
+                       count(*)::int AS n, min(mtime) AS first, max(mtime) AS last
+                FROM artefacts
+                WHERE {clause} AND attributes ? 'from' AND attributes ? 'to'
+                GROUP BY 1, 2, 3
+                ORDER BY n DESC
+                LIMIT 20000
+                """,
+                params,
+            )
+            rows = cur.fetchall()
+    nodes = {}
+    edges = {}
+    for row in rows:
+        for source in _parties(row["f"]):
+            for target in _parties(row["t"]):
+                if source.lower() == target.lower():
+                    continue
+                for name in (source, target):
+                    node = nodes.setdefault(name.lower(), {"id": name.lower(), "label": name, "n": 0})
+                    node["n"] += row["n"]
+                key = tuple(sorted((source.lower(), target.lower())))
+                edge = edges.setdefault(key, {"a": key[0], "b": key[1], "n": 0, "types": {}, "first": None, "last": None})
+                edge["n"] += row["n"]
+                edge["types"][row["artefact_type"]] = edge["types"].get(row["artefact_type"], 0) + row["n"]
+                for field, pick in (("first", min), ("last", max)):
+                    if row[field] is not None:
+                        edge[field] = row[field] if edge[field] is None else pick(edge[field], row[field])
+    keep = sorted(nodes.values(), key=lambda node: -node["n"])[:max_nodes]
+    kept = {node["id"] for node in keep}
+    links = [edge for edge in edges.values() if edge["a"] in kept and edge["b"] in kept]
+    return {"nodes": keep, "edges": links, "parties": len(nodes), "shown": len(keep)}
+
+
+GENERIC_KEYS = (
+    "source", "type", "mode", "permissions", "uid", "gid", "nlink", "inode", "atime", "ctime", "mtime",
+    "carved", "filesystem", "fstype", "link_target",
+)
+
+
+def export_rows(case_id, flt, sort, limit=200000):
+    """Rows for the CSV export: the fixed columns, then every attribute the filtered artefacts carry."""
+    clause, params = artefact_filter(case_id, flt)
+    order = ORDERS.get(sort, ORDERS["tree"])
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT key, count(*) AS n
+                FROM (SELECT attributes FROM artefacts WHERE {clause} LIMIT %s) a,
+                     LATERAL jsonb_object_keys(a.attributes) AS key
+                GROUP BY key
+                ORDER BY n DESC, key
+                LIMIT 120
+                """,
+                [*params, limit],
+            )
+            keys = [row["key"] for row in cur.fetchall() if row["key"] not in GENERIC_KEYS]
+        with conn.cursor(name="fv_export") as cur:
+            cur.itersize = 2000
+            cur.execute(
+                f"""
+                SELECT id, main_category, sub_category, artefact_type, partition, volume, source_path, name,
+                       size, mtime, md5, sha1, attributes
+                FROM artefacts
+                WHERE {clause}
+                ORDER BY {order}
+                LIMIT %s
+                """,
+                [*params, limit],
+            )
+            yield keys
+            for row in cur:
+                yield row
 
 
 def get_artefact(artefact_id):

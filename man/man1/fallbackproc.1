@@ -1,4 +1,4 @@
-.TH FALLBACKPROC 1 "25 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
+.TH FALLBACKPROC 1 "29 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
 .SH NAME
 fallbackproc \- create a case and process forensic images into it
 .SH SYNOPSIS
@@ -42,7 +42,9 @@ hashes each image, exports each selected partition with
 then runs every native module.
 Partition contents stay in their own folders under the case.
 Each partition folder gets its own
-.I files.json
+.IR files.json ,
+.IR process.json ,
+.IR export/ ,
 and module results.
 Processing writes those files only.
 The review database is built later by
@@ -54,6 +56,13 @@ Image export opens NBD devices.
 The starter uses rootful Podman when passwordless
 .B sudo podman
 is available.
+If the host has
+.BR fallbackmounter (1),
+the starter mounts that program into the container.
+If the host has
+.BR dislocker ,
+the starter also mounts it, with the libraries it needs, so a
+BitLocker partition can be exported.
 If the container image is missing, the starter builds it from the
 installed
 .I Containerfile
@@ -102,11 +111,22 @@ Installed container sources, helper script, LICENSE, and DISCLAIMER.
 .I CASE_FOLDER/case.json
 Case metadata written by processing.
 .TP
+.I CASE_FOLDER/process.json
+Processing status for the whole case.
+.B fallbackvis
+reads this file and does not rebuild the case from the images.
+.TP
 .I CASE_FOLDER/tree.json
 Files/folder tree for review.
 .TP
 .I CASE_FOLDER/<image>/<partition>/export
 Complete FallbackMounter export of that partition.
+.TP
+.I CASE_FOLDER/<image>/<partition>/files.json
+Files/folder tree of that partition.
+.TP
+.I CASE_FOLDER/<image>/<partition>/process.json
+Processing status of that partition.
 .SH SEE ALSO
 .BR fallbackvis (1),
 .BR fallbackmounter (1),

@@ -18,6 +18,7 @@ int main(int argc, char **argv)
         .artefact_type = "text-file",
         .description = "File whose leading bytes look like text, kept for the text viewer.",
         .version = "1",
+        .view = "text",
         .accept = accept,
     };
     return fv_module_main(argc, argv, &mod);

@@ -75,14 +75,20 @@ static void fv_attrs_put(fv_attrs *attrs, const char *key, char *val)
 void fv_attrs_str(fv_attrs *attrs, const char *key, const char *value)
 {
     fv_buf b;
+    char *clean;
 
     if (!value)
         return;
+    clean = fv_utf8_clean(value, strlen(value), 0);
+    if (!clean)
+        return;
     fv_buf_init(&b);
-    if (fv_buf_json_string(&b, value) != 0) {
+    if (fv_buf_json_string(&b, clean) != 0) {
+        free(clean);
         fv_buf_free(&b);
         return;
     }
+    free(clean);
     fv_attrs_put(attrs, key, fv_buf_steal(&b));
 }
 
