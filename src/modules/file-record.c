@@ -18,7 +18,7 @@ int main(int argc, char **argv)
         .main_category = "File System",
         .sub_category = "Metadata",
         .artefact_type = "file-record",
-        .description = "Every file FallbackMounter recorded, other than a directory or a symbolic link.",
+        .description = "Every file the image exporter recorded, other than a directory or a symbolic link.",
         .version = "1",
         .accept = accept,
     };

@@ -14,7 +14,7 @@ int main(int argc, char **argv)
         .main_category = "File System",
         .sub_category = "Metadata",
         .artefact_type = "directory",
-        .description = "Directory reconstructed from the FallbackMounter export tree.",
+        .description = "Directory reconstructed from the image export tree.",
         .version = "1",
         .accept = accept,
     };

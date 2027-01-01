@@ -1,5 +1,6 @@
 #include "fv.h"
 
+#include "categories.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -41,10 +42,18 @@ static void emit_line(const fv_module *mod, const fv_record *rec, const char *at
 
     if (!attrs || attrs[0] != '{')
         attrs = "{}";
-    fv_buf_init(&b);
-    if (fv_buf_putc(&b, '{') != 0 || fv_buf_cstr(&b, "\"main_category\":") != 0 ||
-        emit_str(&b, mod->main_category) != 0 || fv_buf_cstr(&b, ",\"sub_category\":") != 0 ||
-        emit_str(&b, mod->sub_category) != 0 || fv_buf_cstr(&b, ",\"artefact_type\":") != 0 ||
+    {
+        const char *main_category = NULL;
+        const char *sub_category = NULL;
+        fv_iped_categories(mod->artefact_type, mod->main_category, mod->sub_category, &main_category, &sub_category);
+        if (hit && hit->main_category && hit->main_category[0])
+            main_category = hit->main_category;
+        if (hit && hit->sub_category && hit->sub_category[0])
+            sub_category = hit->sub_category;
+        fv_buf_init(&b);
+        if (fv_buf_putc(&b, '{') != 0 || fv_buf_cstr(&b, "\"main_category\":") != 0 ||
+            emit_str(&b, main_category) != 0 || fv_buf_cstr(&b, ",\"sub_category\":") != 0 ||
+            emit_str(&b, sub_category) != 0 || fv_buf_cstr(&b, ",\"artefact_type\":") != 0 ||
         emit_str(&b, mod->artefact_type) != 0 || fv_buf_cstr(&b, ",\"volume\":") != 0 ||
         emit_str(&b, rec && rec->volume ? rec->volume : NULL) != 0 || fv_buf_cstr(&b, ",\"source_path\":") != 0 ||
         emit_str(&b, rec ? rec->source_path : NULL) != 0 || fv_buf_cstr(&b, ",\"name\":") != 0 ||
@@ -56,8 +65,9 @@ static void emit_line(const fv_module *mod, const fv_record *rec, const char *at
         emit_str(&b, rec && !entry ? rec->sha1 : NULL) != 0 || fv_buf_cstr(&b, ",\"mtime\":") != 0 ||
         emit_i64(&b, has_time, when) != 0 || fv_buf_cstr(&b, ",\"attributes\":") != 0 ||
         fv_buf_cstr(&b, attrs) != 0 || fv_buf_cstr(&b, "}\n") != 0) {
-        fv_buf_free(&b);
-        return;
+            fv_buf_free(&b);
+            return;
+        }
     }
     line = fv_buf_steal(&b);
     if (!line)
@@ -96,7 +106,7 @@ void fv_enrich_metadata(const fv_record *rec, fv_attrs *attrs)
 {
     if (!rec || !attrs)
         return;
-    fv_attrs_str(attrs, "source", "fallbackmounter");
+    fv_attrs_str(attrs, "source", "fv-export");
     if (rec->type)
         fv_attrs_str(attrs, "type", rec->type);
     if (rec->mode)

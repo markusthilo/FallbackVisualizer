@@ -78,6 +78,35 @@ function tableHtml(table, filter) {
     </table></div>`;
 }
 
+function highlightHits(text, query) {
+  const raw = vEsc(text);
+  const needle = (query || "").trim();
+  if (!needle) return raw;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  try {
+    return raw.replace(new RegExp(escaped, "gi"), (match) => `<mark>${match}</mark>`);
+  } catch (error) {
+    return raw;
+  }
+}
+
+function hitList(text, query) {
+  const needle = (query || "").trim().toLowerCase();
+  if (!needle || !text) return [];
+  const hits = [];
+  const lower = text.toLowerCase();
+  let at = 0;
+  while (hits.length < 50) {
+    const found = lower.indexOf(needle, at);
+    if (found < 0) break;
+    const start = Math.max(0, found - 40);
+    const end = Math.min(text.length, found + needle.length + 40);
+    hits.push(text.slice(start, end).replace(/\s+/g, " "));
+    at = found + needle.length;
+  }
+  return hits;
+}
+
 function hexRows(hex, offset) {
   const lines = [];
   for (let at = 0; at < hex.length; at += 32) {
@@ -159,7 +188,12 @@ FVV.renderViewer = async function renderViewer(host, row, view, state) {
     text = await fetch(`${base}/text`).then((response) => (response.ok ? response.text() : "")).catch(() => "");
   }
   if (tab === "text") {
-    host.innerHTML = text ? `<pre class="viewer">${vEsc(text)}</pre>` : '<p class="hint">The decoder extracted no text from this item.</p>';
+    host.innerHTML = text ? `<pre class="viewer">${highlightHits(text, state.query)}</pre>` : '<p class="hint">The decoder extracted no text from this item.</p>';
+    const hits = hitList(text, state.query);
+    if (hits.length) {
+      host.innerHTML += `<div class="hits"><p class="hint">${hits.length} search hits</p><ol>${hits.map((item, index) =>
+        `<li><button type="button" class="quiet" data-hit="${index}">${vEsc(item)}</button></li>`).join("")}</ol></div>`;
+    }
     return;
   }
 
@@ -188,12 +222,23 @@ FVV.renderViewer = async function renderViewer(host, row, view, state) {
         <dl>${head}</dl>
         <pre class="viewer mail-body">${vEsc(mailBody(text) || "(no readable body)")}</pre>
       </article>`;
+  } else if (kind === "chat") {
+    const attrs = row.attributes || {};
+    const body = attrs.body || attrs.text || mailBody(text) || "";
+    html += `<article class="chat">
+        <header>
+          <b>${vEsc(attrs.from || attrs.name || row.name || "message")}</b>
+          ${attrs.to ? `<span>to ${vEsc(vText(attrs.to))}</span>` : ""}
+          ${attrs.timestamp || attrs.sent ? `<small>${vEsc(vText(attrs.timestamp || attrs.sent))}</small>` : ""}
+        </header>
+        <pre class="viewer chat-body">${vEsc(body || "(no readable body)")}</pre>
+      </article>${recordHtml(row)}`;
   } else if (kind === "table") {
     html += recordHtml(row);
   } else if (kind === "record") {
     html += recordHtml(row) || (text ? `<pre class="viewer">${vEsc(text)}</pre>` : "");
   } else if (kind === "text") {
-    html += text ? `<pre class="viewer">${vEsc(text)}</pre>` : recordHtml(row);
+    html += text ? `<pre class="viewer">${highlightHits(text, state.query)}</pre>` : recordHtml(row);
   } else {
     html += recordHtml(row);
   }

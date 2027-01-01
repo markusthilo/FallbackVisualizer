@@ -26,6 +26,7 @@ python3 "$ROOT/test/mkexport.py" "$TMP/source" "$EXPORT" --fstype ntfs >/dev/nul
 mkdir -p "$TMP/carved"
 cp "$ROOT/test/assets/base.jpg" "$TMP/carved/00004096.jpg"
 python3 "$ROOT/test/mkexport.py" "$TMP/carved" "$EXPORT" --volume p1_carved --puid fmt/43 >/dev/null
+"$ROOT/build/fv-expand" "$EXPORT" >/dev/null
 
 failed=0
 
@@ -115,8 +116,15 @@ fx pronom-carve 1 '"puid":"fmt/43"'
 fx unhashed-file 0
 fx read-error 0
 fx sha256-file 59 '"artefact_type":"sha256-file"'
+fx sha512-file 59 '"artefact_type":"sha512-file"'
+fx edonkey-file 1 '"artefact_type":"edonkey-file"'
+fx language-file 1 '"language":"en"'
+fx image-hash 1 '"dhash":'
 fx hash-duplicate 2 'notes-copy.txt'
 fx hash-hit 0
+fx strings-file 1 '"artefact_type":"strings-file"'
+fx ocr-text 0
+fx money-hit 1 '4,800.00 EUR'
 
 # Pictures, sound and video
 fx jpeg-image 7 '"width":96'
@@ -154,6 +162,7 @@ fx android-contact 4 '"contact":"Carol Nowak"' '"kind":"e-mail"'
 fx ios-sms 3 'Call me when you land.' '"service":"iMessage"'
 fx ios-call 2 '"direction":"outgoing"' '"number":"+4917098765432"'
 fx whatsapp-message 7 'Second transfer tonight' '"latitude":38.6916' '"from":"4917098765432@s.whatsapp.net"'
+fx telegram-message 2 'Bring the ledger tonight'
 fx skype-message 3 '"from":"dave_trader"' '"to":"alice.meyer"' 'Received.'
 fx skype-call 1 '"seconds":340'
 fx skype-transfer 1 '"file_name":"addresses.txt"' '"direction":"sent"'
@@ -163,11 +172,21 @@ fx vcard-contact 3 '"name":"Bob Keller"' 'Carolée Nowak' '"messaging":"dave_tra
 
 # Documents and mail
 fx zip-archive 5 '"container":"Word document"' '"container":"OpenDocument"' '"encrypted_members":2'
-fx office-document 3 '"last_saved_by":"Bob Keller"' '"format":"Excel (xlsx)"' '"application":"LibreOffice/7.6"'
+fx file-record 62 '__expanded__/Users/alice/Documents/old-reports.zip/old-reports.zip.d/reports/2023.txt'
+fx file-record 63 'ledger-march.csv'
+fx office-document 4 '"last_saved_by":"Bob Keller"' '"format":"Excel (xlsx)"' '"application":"LibreOffice/7.6"' \
+    '"format":"Word 97-2003 (doc)"'
+if ! grep -R -F -q 'Move the remaining balance' "$WORK/export/office-document"; then
+    echo "FAIL fv-mod-office-document: Word 97 body text was not extracted" >&2
+    failed=1
+fi
 fx pdf-document 2 '"title":"Invoice 1042"' '"created":"2024-03-05T11:30:00+01:00"' '"encrypted":true' '"pages":1'
 fx html-document 1 '"saved_from":"https://hotel.example.org/booking/88231"' '"scripts":1'
 fx email-message 5 '"subject":"Reiseplan Lissabon – Flüge"' '"from":"carol.nowak@example.com"' \
     '"to":"bob.keller@example.net, dave.trader@example.net"' '"attachments":1' '"sent":"2024-03-09T09:15:00Z"'
+fx emule-known 1 'holiday-archive.zip'
+fx ares-share 1 'shared-ledger.xlsx'
+fx pst-mailbox 1 '"store":"PST"'
 fx torrent-file 1 '"files":3' '"content_bytes":493618' \
     "\"info_hash\":\"$(python3 -c "import sys; sys.path.insert(0, '$ROOT/test'); import fixtures; print(fixtures.torrent()[1])")\""
 fx text-file 5
@@ -175,6 +194,45 @@ fx text-file 5
 # Windows
 fx windows-shortcut 1 '"volume_serial":"5AB1-C0DE"' 'Quarterly plan.docx'
 fx recycle-bin 1 'ledger-old.xlsx' '"deleted":"2024-03-05T10:06:40Z"'
+fx usn-journal 1 'ledger.xlsx' '"reason":"file created"'
+fx plist-file 1 '"plist":"xml"'
+if ! grep -R -F -q 'alice.meyer' "$WORK/export/plist-file"; then
+    echo "FAIL fv-mod-plist-file: UserName was not extracted" >&2
+    failed=1
+fi
+fx registry-shellbag 0
+fx registry-shimcache 0
+fx video-thumb 0
+fx ufdr-chat 0
+fx ufdr-instant-message 0
+fx ufdr-sms 0
+fx ufdr-mms 0
+fx ufdr-call 0
+fx ufdr-contact 0
+fx ufdr-email 0
+fx ufdr-location 0
+fx ufdr-journey 0
+fx ufdr-cookie 0
+fx ufdr-password 0
+fx ufdr-user-account 0
+fx ufdr-installed-app 0
+fx ufdr-wireless 0
+fx ufdr-calendar 0
+fx ufdr-search 0
+fx ufdr-notification 0
+fx ufdr-device-info 0
+fx ufdr-note 0
+fx ufdr-visited-page 0
+fx ufdr-bookmark 0
+fx ufdr-log 0
+fx ufdr-bluetooth 0
+fx ufdr-cell-tower 0
+fx ufdr-app-usage 0
+fx ufdr-social 0
+fx ufdr-file-upload 0
+fx ufdr-file-download 0
+fx ufdr-device-event 0
+fx ufdr-device-connectivity 0
 
 # Analysis
 fx keyword-hit 0
@@ -237,6 +295,24 @@ if [ -n "$SAMPLES" ] && [ -d "$SAMPLES" ]; then
 else
     echo "skipped the registry, event log, prefetch and jump list decoders: set FV_SAMPLES to a directory with such files"
 fi
+
+# Cellebrite UFDR: restore original paths and decode report.xml models.
+UFDR="$TMP/phone.ufdr"
+UFDR_EXPORT="$TMP/ufdr-export"
+python3 "$ROOT/test/mkufdr.py" "$UFDR" "$ROOT/test/assets/base.jpg"
+"$ROOT/build/fv-ufdr" probe -j "$UFDR" | grep -q '"format": "ufdr"'
+"$ROOT/build/fv-ufdr" export "$UFDR" "$UFDR_EXPORT"
+test -f "$UFDR_EXPORT/phone/p1/sdcard/DCIM/photo.jpg"
+test -f "$UFDR_EXPORT/phone/p1/data/data/com.whatsapp/databases/msgstore.db"
+test -f "$UFDR_EXPORT/phone/p1/report.xml"
+check "$UFDR_EXPORT" ufdr-chat 1 'WhatsApp'
+check "$UFDR_EXPORT" ufdr-instant-message 1 'Hello from UFDR'
+check "$UFDR_EXPORT" ufdr-call 1 'Incoming'
+check "$UFDR_EXPORT" ufdr-contact 1 'Alice'
+check "$UFDR_EXPORT" ufdr-location 1 '48.8566'
+check "$UFDR_EXPORT" jpeg-image 1 'photo.jpg'
+"$ROOT/build/modules/fv-mod-jpeg-image" --info | grep -q '"main_category":"Multimedia"'
+"$ROOT/build/modules/fv-mod-whatsapp-message" --info | grep -q '"main_category":"Instant Messages Artifacts"'
 
 if [ "$failed" -ne 0 ]; then
     echo "some modules did not match" >&2

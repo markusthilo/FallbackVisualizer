@@ -12,7 +12,7 @@
   <img src="/static/favicon.png" alt="" width="28" height="28">
   <div class="brand">
     <strong>FallbackVisualizer</strong>
-    <span>Shared review of a FallbackMounter export</span>
+    <span>Shared review of a processed case</span>
   </div>
   <span id="health" class="health">connecting</span>
 </header>
@@ -29,6 +29,21 @@
   <main>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search name, path, hash, or extracted text" autocomplete="off">
+      <label class="check tight"><input id="regex" type="checkbox"> Regex</label>
+      <input id="size-min" type="number" min="0" placeholder="Min bytes" aria-label="Minimum size in bytes">
+      <input id="size-max" type="number" min="0" placeholder="Max bytes" aria-label="Maximum size in bytes">
+      <label class="check tight"><input id="hide-duplicates" type="checkbox"> Hide duplicates</label>
+      <label class="check tight"><input id="hide-known" type="checkbox"> Hide hash-set hits</label>
+      <label class="check tight"><input id="carved-only" type="checkbox"> Carved only</label>
+      <input id="attr-key" type="text" placeholder="Metadata field" aria-label="Metadata field" maxlength="40">
+      <input id="attr-value" type="text" placeholder="Metadata value" aria-label="Metadata value" maxlength="120">
+      <select id="group-by" aria-label="Group by metadata">
+        <option value="">No grouping</option>
+        <option value="artefact_type">Type</option>
+        <option value="md5">MD5</option>
+        <option value="language">Language</option>
+        <option value="dhash">Picture hash</option>
+      </select>
       <div class="views" role="group" aria-label="View">
         <button id="view-table" type="button" class="quiet">Table</button>
         <button id="view-gallery" type="button" class="quiet">Gallery</button>

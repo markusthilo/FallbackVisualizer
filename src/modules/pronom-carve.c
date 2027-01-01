@@ -20,7 +20,7 @@ int main(int argc, char **argv)
         .main_category = "Carving",
         .sub_category = "Signature",
         .artefact_type = "pronom-carve",
-        .description = "Byte range FallbackMounter carved and labelled with a PRONOM identifier.",
+        .description = "Byte range the image exporter carved and labelled with a PRONOM identifier.",
         .version = "1",
         .accept = accept,
         .enrich = enrich,

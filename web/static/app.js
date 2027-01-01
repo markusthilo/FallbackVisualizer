@@ -24,7 +24,9 @@ const state = {
   vizHandle: null,
   mapFocus: null,
   offset: 0,
-  limit: 100,
+  limit: 150,
+  loadingMore: false,
+  openDirs: new Set(),
   total: 0,
   rows: [],
   detail: null,
@@ -141,6 +143,22 @@ function filterParams(skip = {}) {
   if (!skip.party && state.filter.peer) params.set("peer", state.filter.peer);
   const query = document.getElementById("q").value.trim();
   if (query) params.set("q", query);
+  if (document.getElementById("regex").checked) params.set("regex", "1");
+  const sizeMin = document.getElementById("size-min").value.trim();
+  const sizeMax = document.getElementById("size-max").value.trim();
+  if (sizeMin) params.set("size_min", sizeMin);
+  if (sizeMax) params.set("size_max", sizeMax);
+  if (document.getElementById("hide-duplicates").checked) params.set("hide_duplicates", "1");
+  if (document.getElementById("hide-known").checked) params.set("hide_known", "1");
+  if (document.getElementById("carved-only").checked) params.set("carved", "1");
+  const attrKey = document.getElementById("attr-key").value.trim();
+  const attrValue = document.getElementById("attr-value").value.trim();
+  if (attrKey && attrValue) {
+    params.set("attr_key", attrKey);
+    params.set("attr_value", attrValue);
+  }
+  const groupBy = document.getElementById("group-by").value;
+  if (groupBy) params.set("group", groupBy);
   if (state.assembly.length) params.set("partitions", state.assembly.join(","));
   return params;
 }
@@ -415,21 +433,76 @@ function renderTree() {
   host.innerHTML = html;
 }
 
-function pagerHtml() {
-  const page = Math.floor(state.offset / state.limit) + 1;
-  const pages = Math.max(1, Math.ceil(state.total / state.limit));
-  return `<div class="pager">
-    <button type="button" class="quiet" data-act="page" data-dir="-1" ${state.offset === 0 ? "disabled" : ""}>Previous</button>
-    <span>${page} / ${pages}</span>
-    <button type="button" class="quiet" data-act="page" data-dir="1" ${state.offset + state.limit >= state.total ? "disabled" : ""}>Next</button>
-  </div>`;
+function moreHtml() {
+  if (state.rows.length >= state.total) {
+    return state.total ? `<p class="pager hint">${state.rows.length} of ${state.total}</p>` : "";
+  }
+  return `<p class="pager hint">${state.rows.length} of ${state.total}. Scroll for more.</p>`;
+}
+
+async function loadMore() {
+  if (!state.caseId || state.loadingMore || state.rows.length >= state.total) return;
+  if (state.view === "files" || state.view === "map" || state.view === "chart" || state.view === "graph") return;
+  state.loadingMore = true;
+  const host = document.getElementById("table");
+  const top = host.scrollTop;
+  try {
+    const params = filterParams();
+    if (state.view === "graph") params.set("linked", "1");
+    params.set("offset", String(state.rows.length));
+    params.set("limit", String(state.view === "gallery" ? 80 : state.limit));
+    params.set("sort", effectiveSort());
+    const page = await api(`/api/cases/${state.caseId}/artefacts?${params.toString()}`);
+    const seen = new Set(state.rows.map((row) => row.id));
+    (page.artefacts || []).forEach((row) => {
+      if (!seen.has(row.id)) state.rows.push(row);
+    });
+    state.total = page.total;
+    renderTable();
+    host.scrollTop = top;
+  } finally {
+    state.loadingMore = false;
+  }
+}
+
+function bindListScroll() {
+  const host = document.getElementById("table");
+  if (host.dataset.scrollBound !== "1") {
+    host.dataset.scrollBound = "1";
+    host.addEventListener("scroll", () => {
+      if (host.scrollTop + host.clientHeight >= host.scrollHeight - 80) loadMore().catch(showError);
+    });
+  }
+  if (host.scrollHeight <= host.clientHeight + 8 && state.rows.length < state.total) {
+    loadMore().catch(showError);
+  }
+}
+
+function bindTreeToggle() {
+  document.querySelectorAll("#table details[data-dir]").forEach((node) => {
+    node.addEventListener("toggle", () => {
+      const key = node.dataset.dir;
+      if (!key) return;
+      if (node.open) state.openDirs.add(key);
+      else state.openDirs.delete(key);
+      const top = document.getElementById("table").scrollTop;
+      renderTable();
+      document.getElementById("table").scrollTop = top;
+    });
+  });
+}
+
+function dirKey(partition, path) {
+  return `${partition}:${path || "/"}`;
 }
 
 function treeHtml(node, partition) {
   const children = (node && node.children) || [];
   return children.map((child) => {
     if (child.kind === "dir") {
-      return `<details open><summary>${esc(child.name)}</summary>${treeHtml(child, partition)}</details>`;
+      const key = dirKey(partition, child.path || child.name);
+      const open = state.openDirs.has(key);
+      return `<details data-dir="${esc(key)}" ${open ? "open" : ""}><summary>${esc(child.name)}</summary>${open ? treeHtml(child, partition) : ""}</details>`;
     }
     return `<button type="button" class="quiet file-row" data-act="open-file" data-id="${esc(child.id || "")}" data-partition="${esc(partition)}" data-path="${esc(child.path || "")}"><b>${esc(child.name)}</b><small>${esc(fmtSize(child.size))}</small></button>`;
   }).join("");
@@ -481,7 +554,8 @@ function renderTable() {
         <small>${esc(row.name || row.source_path || "")}</small>
       </button>`;
     }).join("");
-    host.innerHTML = `<div class="gallery">${cards}</div>${pagerHtml()}`;
+    host.innerHTML = `<div class="gallery">${cards}</div>${moreHtml()}`;
+    bindListScroll();
     return;
   }
   if (state.view === "files") {
@@ -490,11 +564,16 @@ function renderTable() {
       host.innerHTML = '<p class="empty">No files/folder tree is stored in this case yet.</p>';
       return;
     }
-    host.innerHTML = `<div class="file-tree">${parts.map((part) => `
-      <details open>
+    host.innerHTML = `<div class="file-tree">${parts.map((part) => {
+      const key = dirKey(part.partition, "/");
+      if (!state.openDirs.size) state.openDirs.add(key);
+      const open = state.openDirs.has(key);
+      return `<details data-dir="${esc(key)}" ${open ? "open" : ""}>
         <summary>${esc(part.partition)} <span class="count">${part.files || 0}</span></summary>
-        ${treeHtml(part.root, part.partition)}
-      </details>`).join("")}</div>`;
+        ${open ? treeHtml(part.root, part.partition) : ""}
+      </details>`;
+    }).join("")}</div>`;
+    bindTreeToggle();
     return;
   }
   if (state.view === "timeline") {
@@ -517,7 +596,8 @@ function renderTable() {
           <b>${esc(row.name || row.source_path || row.artefact_type)}</b>
           <small>${row.event ? `${esc(row.event)} · ` : ""}${esc(row.artefact_type)} · ${esc(row.source_path || "")}</small>
         </button>`).join("")}
-      </section>`).join("")}</div>${pagerHtml()}`;
+      </section>`).join("")}</div>${moreHtml()}`;
+    bindListScroll();
     return;
   }
   const selected = (row) => (state.detail && state.detail.id === row.id ? "selected" : "");
@@ -534,7 +614,8 @@ function renderTable() {
     host.innerHTML = `<table>
       <thead><tr><th>Time</th><th>Name</th>${columns.map((key) => `<th>${esc(labelOf(key))}</th>`).join("")}<th>Source</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>${pagerHtml()}`;
+    </table>${moreHtml()}`;
+    bindListScroll();
     return;
   }
   const rows = state.rows.map((row) => `<tr class="hit ${selected(row)}" data-act="open" data-id="${row.id}" tabindex="0">
@@ -549,7 +630,8 @@ function renderTable() {
   host.innerHTML = `<table>
     <thead><tr><th>Category</th><th>Type</th><th>Name</th><th>Source</th><th>Partition</th><th>Size</th><th>Time</th></tr></thead>
     <tbody>${rows}</tbody>
-  </table>${pagerHtml()}`;
+  </table>${moreHtml()}`;
+  bindListScroll();
 }
 
 async function renderDetail() {
@@ -591,6 +673,8 @@ async function renderDetail() {
       <input id="tag-comment" type="text" placeholder="Comment" maxlength="200" aria-label="Comment for the tag">
       <button type="button" data-act="tag" data-id="${row.id}">Tag</button>
       <button type="button" class="quiet" data-act="bookmark" data-id="${row.id}">Bookmark</button>
+      <button type="button" class="quiet" data-act="similar" data-id="${row.id}">Similar documents</button>
+      <button type="button" class="quiet" data-act="similar-image" data-id="${row.id}">Similar pictures</button>
     </div>
     ${tags.length ? `<p class="hint">${tags.map((item) => `${esc(item.name)}${item.comment ? ": " + esc(item.comment) : ""} <button type="button" class="quiet" data-act="untag" data-id="${row.id}" data-tag="${esc(item.name)}">Remove</button>`).join(" · ")}</p>` : ""}
     <div id="pane" class="pane"><p class="hint">Loading…</p></div>`;
@@ -598,6 +682,7 @@ async function renderDetail() {
   pane.id = "pane";
   pane.className = "pane";
   try {
+    state.viewer.query = document.getElementById("q").value.trim();
     await FV.renderViewer(pane, row, view, state.viewer);
   } catch (error) {
     pane.innerHTML = `<p class="hint">This item could not be shown: ${esc(error.message || String(error))}</p>`;
@@ -655,8 +740,8 @@ async function loadArtefacts() {
   const params = filterParams();
   // Under the graph the list holds what the graph is drawn from: items with a sender and a recipient.
   if (state.view === "graph") params.set("linked", "1");
-  params.set("offset", String(state.offset));
-  params.set("limit", String(state.view === "gallery" ? 60 : state.limit));
+  params.set("offset", "0");
+  params.set("limit", String(state.view === "gallery" ? 80 : state.limit));
   params.set("sort", effectiveSort());
   const countParams = new URLSearchParams();
   if (state.assembly.length) countParams.set("partitions", state.assembly.join(","));
@@ -729,6 +814,7 @@ async function selectCase(id) {
   state.detail = null;
   state.filter = emptyFilter();
   state.filePath = "/";
+  state.openDirs = new Set();
   await loadArtefacts();
   render();
   schedulePoll();
@@ -775,7 +861,7 @@ async function boot() {
   const health = document.getElementById("health");
   try {
     const status = await api("/api/health");
-    health.textContent = "ready for several clients";
+    health.textContent = status.gpu ? "ready for several clients, " + (status.gpu_name || "NVIDIA GPU") : "ready for several clients";
     health.className = "health ok";
     const [modules, evidence] = await Promise.all([api("/api/modules"), api("/api/images")]);
     state.modules = modules.modules;
@@ -850,6 +936,12 @@ document.getElementById("q").addEventListener("input", () => {
       showError(error);
     }
   }, 200);
+});
+
+["regex", "hide-duplicates", "hide-known", "carved-only", "size-min", "size-max", "attr-key", "attr-value", "group-by"].forEach((id) => {
+  document.getElementById(id).addEventListener("change", () => {
+    applyFilter().catch(showError);
+  });
 });
 
 document.body.addEventListener("click", async (event) => {
@@ -953,6 +1045,26 @@ document.body.addEventListener("click", async (event) => {
       render();
       return;
     }
+    if (act === "similar") {
+      const found = await api(`/api/artefacts/${button.dataset.id}/similar`);
+      state.rows = found.artefacts || [];
+      state.total = state.rows.length;
+      state.offset = 0;
+      state.view = "table";
+      showError(null);
+      render();
+      return;
+    }
+    if (act === "similar-image") {
+      const found = await api(`/api/artefacts/${button.dataset.id}/similar-image`);
+      state.rows = found.artefacts || [];
+      state.total = state.rows.length;
+      state.offset = 0;
+      state.view = "gallery";
+      showError(null);
+      render();
+      return;
+    }
     if (act === "filter-tag") {
       state.filter.tag = state.filter.tag === button.dataset.tag ? "" : button.dataset.tag;
       state.offset = 0;
@@ -975,9 +1087,7 @@ document.body.addEventListener("click", async (event) => {
       return;
     }
     if (act === "page") {
-      state.offset = Math.max(0, state.offset + Number(button.dataset.dir) * state.limit);
-      await loadArtefacts();
-      render();
+      await loadMore();
       return;
     }
     if (act === "open") {

@@ -262,6 +262,18 @@ def phone(root):
             (1, 1, 3, "Bob Keller"), (2, 1, 1, BOB_TEL), (3, 1, 2, BOB),
             (4, 2, 1, CAROL_TEL), (5, 2, 2, CAROL)]),
     ], T0 + 4 * DAY)
+    database(root, "data/data/org.telegram.messenger/files/cache4.db", """
+        CREATE TABLE messages(mid INTEGER, uid INTEGER, date INTEGER, data BLOB, out INTEGER);
+        CREATE TABLE users(uid INTEGER, name TEXT);
+        CREATE TABLE dialogs(did INTEGER, date INTEGER);
+    """, [
+        ("INSERT INTO users VALUES(?,?)", [(55, "Bob Keller")]),
+        ("INSERT INTO dialogs VALUES(?,?)", [(55, T0 + DAY)]),
+        ("INSERT INTO messages VALUES(?,?,?,?,?)", [
+            (1, 55, T0 + DAY, b"\x01\x02Bring the ledger tonight.\x00", 0),
+            (2, 55, T0 + DAY + 60, b"\x01\x02On my way.\x00", 1),
+        ]),
+    ], T0 + DAY)
     database(root, "data/data/com.whatsapp/databases/msgstore.db", """
         CREATE TABLE messages(_id INTEGER PRIMARY KEY, key_remote_jid TEXT, key_from_me INTEGER, data TEXT,
             timestamp INTEGER, media_name TEXT, media_mime_type TEXT, media_size INTEGER, latitude REAL,
@@ -513,6 +525,7 @@ def mail(sender, to, subject, when, body, extra=""):
 def documents(root):
     d = "Users/alice/Documents/"
     put(root, d + "Quarterly plan.docx", docx(), T0 + 3 * DAY)
+    put(root, d + "Quarterly plan.doc", asset("quarterly-plan.doc"), T0 + 3 * DAY)
     put(root, d + "ledger.xlsx", xlsx(), T0 + 4 * DAY)
     put(root, d + "packing.odt", odt(), T0 + 7 * DAY)
     put(root, d + "old-reports.zip", zip_bytes([
@@ -763,12 +776,14 @@ def analysis(root):
         "Call Bob on +49 170 98765432 before Friday.\n"
         "Rent goes to DE89370400440532013000 every first of the month.\n"
         "Backup card 4111 1111 1111 1111, valid 09/27.\n"
-        "Router at 00:1A:2B:3C:4D:5E, printer at 192.168.1.40.\n", T0 + DAY)
+        "Router at 00:1A:2B:3C:4D:5E, printer at 192.168.1.40.\n"
+        "Invoice total 4,800.00 EUR due on Friday.\n", T0 + DAY)
     put(root, "Users/alice/Documents/notes-copy.txt",
         "Call Bob on +49 170 98765432 before Friday.\n"
         "Rent goes to DE89370400440532013000 every first of the month.\n"
         "Backup card 4111 1111 1111 1111, valid 09/27.\n"
-        "Router at 00:1A:2B:3C:4D:5E, printer at 192.168.1.40.\n", T0 + DAY + 60)
+        "Router at 00:1A:2B:3C:4D:5E, printer at 192.168.1.40.\n"
+        "Invoice total 4,800.00 EUR due on Friday.\n", T0 + DAY + 60)
     put(root, "Users/alice/Documents/wiped.dat", b"\0" * 16384, T0 + 4 * DAY + 5000)
     put(root, "Users/alice/Documents/reserved.bin", b"\xFF" * 8192, T0 + 4 * DAY + 5000)
     put(root, "Users/alice/Pictures/holiday.pdf", asset("base.jpg"), T0 + 5 * DAY)
@@ -792,6 +807,38 @@ def analysis(root):
         struct.pack("<QQQI", 2, 48213, filetime(T0 + 4 * DAY + 4000), len(deleted) + 1) +
         (deleted + "\0").encode("utf-16-le"), T0 + 4 * DAY + 4000)
     put(root, "$MFT", b"FILE0\x00\x03\x00" + bytes(1016), T0)
+    put(root, "Users/alice/AppData/Local/Temp/notes-en.txt",
+        "The meeting with the bank is on Friday and the papers are in the folder.\n"
+        "This is the second copy of the same English note for language detection.\n", T0 + DAY)
+    put(root, "$Extend/$J", usn_record("ledger.xlsx", T0 + 4 * DAY), T0 + 4 * DAY)
+    put(root, "Users/alice/Library/Preferences/org.example.app.plist",
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict><key>UserName</key><string>alice.meyer</string>'
+        "<key>LastHost</key><string>files.example.org</string></dict></plist>\n", T0 + 2 * DAY)
+    put(root, "Users/alice/AppData/Local/eMule/known.met", emule_known("holiday-archive.zip"), T0 + 5 * DAY)
+    put(root, "Users/alice/AppData/Local/Ares/shareh.dat", ares_share("shared-ledger.xlsx"), T0 + 5 * DAY)
+    put(root, "Users/alice/Mail/archive.pst", b"!BDN" + bytes(64), T0 + 6 * DAY)
+
+
+def usn_record(name, when):
+    raw = name.encode("utf-16-le")
+    rec_len = 60 + len(raw)
+    rec_len = (rec_len + 7) & ~7
+    body = struct.pack("<IHHQQQQIIIIHH", rec_len, 2, 0, 1, 1, 100, filetime(when), 0x00000100, 0, 0, 0x20,
+                       len(raw), 60)
+    return body + raw + bytes(rec_len - 60 - len(raw))
+
+
+def emule_known(name):
+    payload = name.encode("utf-8")
+    entry = struct.pack("<I", T0) + hashlib.md5(b"emule").digest() + struct.pack("<I", 1)
+    entry += b"\x82\x01" + struct.pack("<H", len(payload)) + payload
+    return b"\x0e" + struct.pack("<I", 1) + entry
+
+
+def ares_share(name):
+    raw = name.encode("ascii")
+    return b"ARES" + bytes([len(raw)]) + raw + hashlib.sha1(raw).digest() + bytes(16)
 
 
 def main():

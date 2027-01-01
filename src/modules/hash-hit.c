@@ -1,11 +1,33 @@
 #include "fv.h"
 
+#include "hash.h"
+#include "util.h"
+
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+static int file_hashes(const char *path, char sha256[65], char sha512[129])
+{
+    size_t len = 0;
+    const unsigned char *data = fv_map(path, &len);
+    unsigned char d256[32];
+    unsigned char d512[64];
+
+    sha256[0] = '\0';
+    sha512[0] = '\0';
+    if (!data)
+        return -1;
+    fv_sha256_once(data, len, d256);
+    fv_sha512_once(data, len, d512);
+    fv_unmap(data, len);
+    fv_hex(d256, 32, sha256);
+    fv_hex(d512, 64, sha512);
+    return 0;
+}
 
 struct hashset {
     char **v;
@@ -25,8 +47,12 @@ static int add_hash(struct hashset *set, const char *hex)
     size_t i;
     size_t n = strlen(hex);
 
-    if (n != 32 && n != 40)
+    if (n != 32 && n != 40 && n != 64 && n != 128)
         return 0;
+    for (i = 0; i < n; i++) {
+        if (!isxdigit((unsigned char)hex[i]))
+            return 0;
+    }
     copy = malloc(n + 1);
     if (!copy)
         return -1;
@@ -50,24 +76,31 @@ static int add_hash(struct hashset *set, const char *hex)
 static int load_file(struct hashset *set, const char *path)
 {
     FILE *fp = fopen(path, "r");
-    char line[512];
+    char line[2048];
 
     if (!fp)
         return 0;
     while (fgets(line, sizeof line, fp)) {
         char *p = line;
-        char *end;
-        while (*p && isspace((unsigned char)*p))
-            p++;
-        if (!*p || *p == '#')
-            continue;
-        end = p;
-        while (*end && !isspace((unsigned char)*end) && *end != ',')
-            end++;
-        *end = '\0';
-        if (add_hash(set, p) != 0) {
-            fclose(fp);
-            return -1;
+        while (*p) {
+            char *start;
+            char *end;
+            char saved;
+            while (*p && (isspace((unsigned char)*p) || *p == ',' || *p == '"' || *p == ';'))
+                p++;
+            if (!*p || *p == '#')
+                break;
+            start = p;
+            while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != '"' && *p != ';')
+                p++;
+            end = p;
+            saved = *end;
+            *end = '\0';
+            if (add_hash(set, start) != 0) {
+                fclose(fp);
+                return -1;
+            }
+            *end = saved;
         }
     }
     fclose(fp);
@@ -141,7 +174,7 @@ static int bsearch_cmp(const void *key, const void *elem)
 /* bsearch needs the key to have the same type as elements: char * */
 static int has_hash_fixed(const struct hashset *set, const char *hex)
 {
-    char key[41];
+    char key[129];
     char *pkey;
     size_t i;
     size_t n;
@@ -177,6 +210,25 @@ static int on_record(const fv_record *rec, void *user)
         which = "md5";
     else if (has_hash_fixed(ctx->set, rec->sha1))
         which = "sha1";
+    else if (rec->abs_content) {
+        char sha256[65];
+        char sha512[129];
+        if (file_hashes(rec->abs_content, sha256, sha512) == 0) {
+            if (has_hash_fixed(ctx->set, sha256))
+                which = "sha256";
+            else if (has_hash_fixed(ctx->set, sha512))
+                which = "sha512";
+        }
+        if (!which && rec->abs_content) {
+            unsigned char digest[16];
+            char edonkey[33];
+            if (fv_edonkey_file(rec->abs_content, digest) == 0) {
+                fv_hex(digest, 16, edonkey);
+                if (has_hash_fixed(ctx->set, edonkey))
+                    which = "edonkey";
+            }
+        }
+    }
     if (!which)
         return 0;
     attrs = fv_attrs_new();
@@ -229,7 +281,7 @@ int main(int argc, char **argv)
         .main_category = "Analysis",
         .sub_category = "Integrity",
         .artefact_type = "hash-hit",
-        .description = "File whose MD5 or SHA1 is listed in a case hash set under hashsets.",
+        .description = "File whose MD5, SHA-1, SHA-256, SHA-512 or eDonkey hash is listed in a case hash set under hashsets.",
         .version = "1",
         .run = run,
     };

@@ -498,7 +498,7 @@ static int insert_line(PGconn *conn, const char *case_id, const char *ingest_id,
     fv_json *json;
     const fv_json *attrs;
     int bad = 0;
-    const char *vals[18];
+    const char *vals[20];
     char sizebuf[32];
     char mtimebuf[32];
     char *attr = NULL;
@@ -557,6 +557,8 @@ static int insert_line(PGconn *conn, const char *case_id, const char *ingest_id,
     vals[15] = work_path;
     vals[16] = partition;
     vals[17] = preview;
+    vals[18] = fv_json_string(fv_json_object_get(attrs, "sha256"));
+    vals[19] = fv_json_string(fv_json_object_get(attrs, "sha512"));
     if (bad || !vals[2] || !vals[3]) {
         fprintf(stderr, "%s: artefact line is missing a category\n", mod->base);
         free(attr);
@@ -567,9 +569,12 @@ static int insert_line(PGconn *conn, const char *case_id, const char *ingest_id,
     r = PQexecParams(conn,
                      "INSERT INTO artefacts (case_id, ingest_id, main_category, sub_category, artefact_type,"
                      " volume, source_path, name, meta_path, content_path, size, md5, sha1, mtime, attributes,"
-                     " work_path, partition, preview_text)"
-                     " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18)",
-                     18, NULL, vals, NULL, NULL, 0);
+                     " work_path, partition, preview_text, sha256, sha512, search_tsv)"
+                     " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,"
+                     " to_tsvector('simple', coalesce($8,'') || ' ' || coalesce($7,'') || ' ' ||"
+                     " coalesce($12,'') || ' ' || coalesce($13,'') || ' ' || coalesce($19,'') || ' ' ||"
+                     " coalesce($20,'') || ' ' || coalesce($18,'') || ' ' || coalesce($15::text,'')))",
+                     20, NULL, vals, NULL, NULL, 0);
     ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
     if (!ok)
         fprintf(stderr, "%s: insert failed: %s", mod->base, PQerrorMessage(conn));

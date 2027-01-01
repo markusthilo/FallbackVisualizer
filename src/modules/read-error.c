@@ -12,7 +12,7 @@ int main(int argc, char **argv)
         .main_category = "Analysis",
         .sub_category = "Acquisition",
         .artefact_type = "read-error",
-        .description = "Metadata entry FallbackMounter could not copy, with the error it recorded.",
+        .description = "Metadata entry the image exporter could not copy, with the error it recorded.",
         .version = "1",
         .accept = accept,
     };

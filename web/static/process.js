@@ -57,7 +57,7 @@ function selectedPartitions() {
 function renderImages() {
   const host = document.getElementById("image-list");
   if (!state.images.length) {
-    host.innerHTML = '<p class="hint">No EWF images in the mounted folders.</p>';
+    host.innerHTML = '<p class="hint">No EWF images or UFDR files in the mounted folders.</p>';
     return;
   }
   host.innerHTML = state.images.map((image) => {
@@ -123,7 +123,9 @@ function processBody() {
     images,
     partitions,
     carving: document.getElementById("carving").checked,
+    restart: document.getElementById("restart").checked,
     jobs: Number(document.getElementById("jobs").value) || 4,
+    profile: document.getElementById("profile").value || "forensic",
   };
 }
 
@@ -146,7 +148,7 @@ async function boot() {
   const health = document.getElementById("health");
   try {
     const status = await api("/api/health");
-    health.textContent = "ready to process";
+    health.textContent = status.gpu ? "ready to process on " + (status.gpu_name || "NVIDIA GPU") : "ready to process";
     health.className = "health ok";
     const created = await api("/api/case");
     state.caseId = created.id;

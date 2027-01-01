@@ -2,7 +2,7 @@
 
 Web review tool for forensic images. It runs as one Podman container on Arch Linux. Several browsers can open the same server at once. PostgreSQL stays on localhost inside the container, next to the Python process that serves the page.
 
-Each parser is an independent native command. A C processor, `fv-process`, first asks FallbackMounter to export logical data from an image into a work folder. Every module then walks that export and writes the data needed to visualize its hits later. A module may be written in C, Rust, or another compiled language. It only has to answer `--info` and `--export`. Python serves the web UI and does not parse the evidence.
+Each parser is an independent native command. A C processor, `fv-process`, first runs the in-tree image exporter `fv-export` to write logical data from an image into a work folder. Every module then walks that export and writes the data needed to visualize its hits later. A module is a C program. It only has to answer `--info` and `--export`. Python serves the web UI and does not parse the evidence. FallbackVisualizer does not need FallbackMounter, IPED, Autopsy, Sleuth Kit, or another forensic program on the host.
 
 ## Work folder
 
@@ -16,7 +16,7 @@ For a case, the work folder looks like this:
   bookmarks.json
   hashsets/
   disk/p1/
-    export/               FallbackMounter export of the partition
+    export/               image export of the partition
     jpeg-image/
       000001/
         artefact.json     metadata for the hit
@@ -51,7 +51,7 @@ fv-mod-jpeg-image --export /path/to/export --work /path/to/work
 fv-process --image disk.E01 --work /path/to/work
 ```
 
-`--info` prints the three names and a one-line description. `--export` prints one JSON object per hit. `--work` writes `WORK/<artefact-type>/<id>/`. `fv-process` runs FallbackMounter `export` when the source is an image, then runs every module. `fv-ingest` indexes those work folders in PostgreSQL.
+`--info` prints the three names and a one-line description. `--export` prints one JSON object per hit. `--work` writes `WORK/<artefact-type>/<id>/`. `fv-process` runs `fv-export export` when the source is an image, then runs every module. `fv-ingest` indexes those work folders in PostgreSQL.
 
 Modules shipped now:
 
@@ -79,17 +79,33 @@ Modules shipped now:
 | Analysis | Keyword | phone-hit | Telephone number in a text file |
 | Analysis | Keyword | card-hit | Payment card number that passes the Luhn check |
 | Analysis | Keyword | iban-hit | IBAN that passes the modulo 97 check |
-| Analysis | Keyword | mac-hit | MAC address in a text file, from the Rust module |
+| Analysis | Keyword | mac-hit | MAC address in a text file |
+| Analysis | Integrity | edonkey-file | eDonkey hash of a file |
+| Analysis | Keyword | language-file | Language of a text file |
+| Multimedia | Image | image-hash | Perceptual hash of a JPEG, PNG, or bitmap |
+| Multimedia | Videos | video-thumb | Still picture taken from a video for the gallery |
+| Communication | Chats | telegram-message | Telegram message from the Android `cache4.db` database |
+| Communication | E-mail | pst-mailbox | Message in an Outlook PST or OST store |
+| Operating System | Recent Documents | registry-shellbag | Folder opened in Explorer, from BagMRU |
+| Operating System | Program Execution | registry-shimcache | Program path from the application compatibility cache |
+| Operating System | NTFS | usn-journal | Change recorded in the NTFS USN journal |
+| Operating System | macOS | plist-file | XML or binary property list |
+| Internet | File Sharing | emule-known | File known to eMule, from `known.met` |
+| Internet | File Sharing | ares-share | File shared by Ares |
 | Analysis | Interesting | entropy-high | High entropy, a common sign of compressed or encrypted content |
 | Analysis | Interesting | executable-file | PE or ELF executable identified from its signature |
 | Analysis | Integrity | sha256-file | SHA-256 of a file |
-| Analysis | Acquisition | read-error | Metadata row FallbackMounter could not copy |
+| Analysis | Integrity | sha512-file | SHA-512 of a file |
+| Analysis | Keyword | money-hit | Money amount with a currency mark or a three-letter currency code |
+| Analysis | Keyword | strings-file | Printable Latin-1 and UTF-16 strings from a file that is not plain text |
+| Analysis | Keyword | ocr-text | Text recognised in a picture or PDF by Tesseract, when that program is installed |
+| Analysis | Acquisition | read-error | Metadata row the image exporter could not copy |
 | Multimedia | Image | gif-image | GIF signature, with size and whether it is animated |
 | Multimedia | Image | webp-image | WebP signature, with size and coding |
 | Multimedia | Image | bmp-image | Windows bitmap header, with size and colour depth |
 | Multimedia | Videos | video-file | MP4, QuickTime, 3GPP, Matroska, WebM, AVI, Flash, ASF or MPEG video: duration, size, codecs, recording time, place |
 | Multimedia | Locations | gps-location | Picture with an EXIF GPS block: latitude, longitude, altitude, satellite time |
-| Documents | Office | office-document | Word, Excel, PowerPoint and OpenDocument files with author, save times and text; Office 97-2003 summary |
+| Documents | Office | office-document | Word, Excel, PowerPoint and OpenDocument files with author, save times and text; Office 97-2003 summary and body text |
 | Documents | PDF | pdf-document | PDF version, document information, page count, encryption, scripts, attachments, page text |
 | Documents | Web Pages | html-document | HTML page: title, description, saved-from address, counts of links and scripts, readable text |
 | Documents | Archives | zip-archive | ZIP container and its members, with sizes, times and whether a member is encrypted |
@@ -144,7 +160,7 @@ Modules shipped now:
 
 A JPEG in `.thumbnails` is a `jpeg-image`, a `thumbnail-cache` hit, and a `file-record`. That overlap is deliberate: each module answers one question.
 
-The review page follows the Autopsy layout in the browser: a result tree, a table, a gallery, a timeline, a file browser, a data-source summary, and a content viewer with Preview, Text, Hex, and Metadata tabs. Search covers names, paths, hashes, extracted text, and decoded fields. Examiners can tag items as Bookmark, Follow Up, Notable, or a custom name, add a comment, filter by tag, and download an HTML report of the tagged results. Hash sets are plain MD5 or SHA1 lists in the case folder under `hashsets`. Processing runs in the background. Other clients can keep browsing while a case is processed.
+The review page follows the IPED category tree in the browser: a result tree, a table, a gallery, a timeline, a file browser, a data-source summary, and a content viewer with Preview, Text, Hex, and Metadata tabs. The table, gallery, and timeline load the next rows as the list is scrolled. The files/folder tree opens one folder at a time. Search uses the PostgreSQL full-text index of names, paths, hashes, extracted text, and decoded fields. A regular expression can be used instead. Search hits are marked in the text viewer. The list can be limited by size, carved files, hidden duplicates, hidden hash-set hits, and any decoded metadata field. The list can be grouped by type, MD5, language, or picture hash. Similar documents are ranked by trigram similarity of the extracted text. Similar pictures are ranked by the Hamming distance of their perceptual hashes. Examiners can tag items as Bookmark, Follow Up, Notable, or a custom name, add a comment, filter by tag, and download an HTML report of the tagged results. Hash sets are MD5, SHA-1, SHA-256, SHA-512, or eDonkey lists, including CSV, in the case folder under `hashsets`. After export, `fv-expand` writes ZIP, gzip, tar, RAR, and 7z members, and mail attachments, under `__expanded__` so every module can walk them. Processing profiles are forensic, triage, and fast. Finished partitions are kept when processing is started again, unless restart is checked. Processing runs in the background. Other clients can keep browsing while a case is processed.
 
 ## Views and viewers
 
@@ -190,9 +206,9 @@ Both starters use the same container image. `fallbackproc` creates and fills a c
 ./fallbackvis --help
 ```
 
-`-p` / `--port` is optional on both commands and defaults to 8080. `-h` / `--help` prints the usage text. `fallbackproc` takes image folders with `-i` or `--image`. Each image folder must contain EWF/E01 images at the first level, or in folders directly under it. Several images at that second level are fine. Only one case folder is accepted.
+`-p` / `--port` is optional on both commands and defaults to 8080. `-h` / `--help` prints the usage text. `fallbackproc` takes image folders with `-i` or `--image`. Each image folder must contain EWF/E01 images or Cellebrite UFDR files at the first level, or in folders directly under it. Several sources at that second level are fine. Only one case folder is accepted.
 
-The processing page creates the case, lists the mounted images, and starts the C processor. `fv-process` hashes each image, checks the hashes stored in an E01, exports each selected partition with FallbackMounter, then runs every native module. Each selected partition is exported into its own folder under the case. Processing writes files only. It does not build the review database. The case folder then holds everything `fallbackvis` needs, including a files/folder tree for each partition:
+The processing page creates the case, lists the mounted images and UFDR files, and starts the C processor. `fv-process` hashes each source. An E01 is exported with the in-tree `fv-export` program. A `.ufdr` archive is opened by `fv-ufdr`, which restores original paths from `report.xml` and writes the same export layout. Then every native module runs, including the UFDR decoders for chats, messages, calls, contacts, and the other Cellebrite models. The review tree uses IPED category names. Each selected partition is exported into its own folder under the case. Processing writes files only. It does not build the review database. The case folder then holds everything `fallbackvis` needs, including a files/folder tree for each partition:
 
 ```
 /data/case/
@@ -206,7 +222,7 @@ The processing page creates the case, lists the mounted images, and starts the C
   disk/p1/
     files.json
     process.json
-    export/                 FallbackMounter export of this partition
+    export/                 image export of this partition
     file-record/
     jpeg-image/
       000001/
@@ -220,11 +236,13 @@ The processing page creates the case, lists the mounted images, and starts the C
   other/p1/
 ```
 
-Case folders created by FallbackVisualizer use visible names. Each partition folder keeps the full FallbackMounter export, including content, metadata, carved files, and the image info files. Each artefact folder stores the preview files the review page needs: `preview` for images and audio, `preview.txt` for text, `hex.txt`, and `view.json`.
+Case folders created by FallbackVisualizer use visible names. Each partition folder keeps the full image export, including content, metadata, carved files, and the image info files. Each artefact folder stores the preview files the review page needs: `preview` for images and audio, `preview.txt` for text, `hex.txt`, and `view.json`.
 
 Partition contents stay in those folders. `fallbackvis` mounts only the case folder and does not need the image folders. The case must contain `case.json`, `process.json`, and at least one partition with `files.json`, `process.json`, and `export/`. On start it builds the review database from the prepared case files. When processing of that case has finished, `fallbackvis` runs `fallbackproc --stop` for the processor that is still serving the same case folder. If processing is still running, `fallbackvis` exits and leaves the processor in place. The review page can assemble any combination of partitions for the table, gallery, timeline, files/folder tree, chart, map, and graph.
 
-PostgreSQL stays on localhost inside the container. Image export opens NBD devices, so the starter uses rootful Podman when passwordless `sudo podman` is available. If the host has `dislocker`, `fallbackproc` mounts it into the container so BitLocker partitions can be exported.
+PostgreSQL stays on localhost inside the container. Image export opens NBD devices, so the starter uses rootful Podman when passwordless `sudo podman` is available. The container already contains `fv-export`, the PRONOM signature file, and the readers needed for EWF, partitions, filesystems, BitLocker, and LUKS. The host does not need FallbackMounter or `dislocker`.
+
+The image also contains the NVIDIA userspace driver, OpenCL, and CUDA. The NVIDIA kernel module stays on the host, because a container shares that kernel. On start, `fallbackproc` and `fallbackvis` check that an NVIDIA GPU is present and that `fv-gpu-check` can use it inside Podman. If that check succeeds, hashing uses `fv-hash-gpu`. If the GPU, the device nodes, or the driver check fails, hashing stays on the CPU.
 
 ## Build the modules on the host
 
@@ -235,7 +253,7 @@ make
 make check
 ```
 
-The modules need the SQLite and zlib libraries and their headers.
+The modules need the SQLite and zlib libraries and their headers. Building `fv-export` also needs Linux kernel headers.
 
 `make check` builds a synthetic export with `test/fixtures.py`, runs every module against it, and compares what each one reports and writes. Registry hives, event logs, prefetch files, and jump lists cannot be made up faithfully. Those decoders are checked against real files when `FV_SAMPLES` names a folder laid out like the test data of the plaso project:
 
@@ -258,15 +276,15 @@ sudo ./install-linux.sh
 
 That puts `fallbackproc` and `fallbackvis` in `/usr/bin`, the man pages in `/usr/share/man`, and the container sources, `LICENSE`, and `DISCLAIMER` in `/usr/share/fallbackvisualizer`. `PREFIX` and `DESTDIR` work as usual (`PREFIX=/usr/local sudo ./install-linux.sh`). After install, `man fallbackproc` and `man fallbackvis` are the command references.
 
-`./make-bin.sh` compiles the host modules, so the build host needs a C compiler, Rust, SQLite, and zlib. The installed package itself only needs Podman, Python, curl, and Bash. The first start builds the container image if it is missing. That image build needs network access and installs the compilers and libraries inside Arch Linux.
+`./make-bin.sh` compiles the host modules, `fv-process`, and `fv-export`, so the build host needs a C compiler, SQLite, zlib, libjpeg, libpng, and Linux kernel headers. The installed package itself only needs Podman, Python, curl, and Bash. The first start builds the container image if it is missing. That image build needs network access and installs the compilers and libraries inside Arch Linux.
 
-Arch AUR: `packaging/arch/PKGBUILD` is a `fallbackvisualizer-git` package (`makepkg -si` from that directory after the PKGBUILD is on the AUR). When you want to publish: `./packaging/arch/push-aur.sh` (`--dry-run` prepares the files and does not push). Debian and Ubuntu: `./make-bin.sh --deb`, then `sudo apt install ./dist/fallbackvisualizer_*.deb`. Building the Debian package needs `dpkg-deb`, SQLite headers, and zlib headers. Image export needs FallbackMounter. BitLocker partitions also need `dislocker` on the host.
+Arch AUR: `packaging/arch/PKGBUILD` is a `fallbackvisualizer-git` package (`makepkg -si` from that directory after the PKGBUILD is on the AUR). When you want to publish: `./packaging/arch/push-aur.sh` (`--dry-run` prepares the files and does not push). Debian and Ubuntu: `./make-bin.sh --deb`, then `sudo apt install ./dist/fallbackvisualizer_*.deb`. Building the Debian package needs `dpkg-deb`, SQLite headers, zlib headers, and Linux kernel headers. Image export is built into the container.
 
 ## Add a module
 
-1. Copy `src/modules/jpeg-image.c`, or write a native program in another compiled language such as Rust.
+1. Copy `src/modules/jpeg-image.c`.
 2. Set `main_category`, `sub_category`, and `artefact_type`. `accept` decides which records match. `enrich` adds fields for that type.
-3. Name the binary `fv-mod-<artefact-type>`. Add a C file to `MOD_NAMES`, or a Rust file to `RUST_MODS`, in the `Makefile`.
+3. Name the binary `fv-mod-<artefact-type>`. Add the C file to `MOD_NAMES` in the `Makefile`.
 4. Set `view` to the kind of viewer the hits need. A module that decodes records inside a file emits one hit per record with `fv_emit_hit`.
 
 The views read a few attribute names. A module that uses them gets its hits into the view with no other work:
@@ -279,7 +297,7 @@ The views read a few attribute names. A module that uses them gets its hits into
 
 A module is any executable that prints one JSON object for `--info` and one JSON object per hit for `--export DIRECTORY [--work WORKDIR]`. Java and other interpreters are not used for modules.
 
-The shared library walks the FallbackMounter export, including the current `MD5_meta_p1` / `MD5_content_p1` layout and the older `meta-*` / `content-*` names. A module does not open the export itself unless it needs a custom pass, as `volume` and `hash-duplicate` do. Rebuild the image so the new command is installed under `/usr/lib/fallbackvisualizer/modules`. `fv-process` and `fv-ingest` pick up every `fv-mod-*` binary there.
+The shared library walks the image export. The current layout is `IMAGE/p1` with `files.csv` and `files.sqlite`. Older `MD5_meta_p1` / `MD5_content_p1` pairs and `meta-*` / `content-*` names still load. A module does not open the export itself unless it needs a custom pass, as `volume` and `hash-duplicate` do. Rebuild the image so the new command is installed under `/usr/lib/fallbackvisualizer/modules`. `fv-process` and `fv-ingest` pick up every `fv-mod-*` binary there.
 
 The program is free software under the GNU General Public License, version 3 or later. See `LICENSE`.
 
@@ -287,14 +305,15 @@ The program is free software under the GNU General Public License, version 3 or 
 
 FallbackVisualizer follows the parsers, tasks, and analysis views of IPED where they can be written as independent native modules. These parts of IPED have no counterpart yet:
 
-- Anything that needs a trained model: optical character recognition, audio transcription, face recognition, nudity detection, named-entity recognition, and language detection. Similar-image search is missing too.
-- Expansion of containers. Members of an archive, attachments of a mail, and files embedded in a document are listed. They are not extracted and processed as items of their own.
-- Outlook PST and OST stores, and chat applications other than WhatsApp and Skype.
+- Audio transcription, face recognition, and named-entity recognition. Optical character recognition uses Tesseract. Language detection uses common words. Similar pictures use a perceptual hash.
+- Files embedded in a document are listed. ZIP, gzip, tar, RAR, 7z, and mail attachments are extracted and processed.
+- Chat applications other than WhatsApp, Skype, and Telegram. Signal and Threema stores stay encrypted without the device keys.
 - ESE databases, which hold the history of Internet Explorer and the first Edge, and the resource usage monitor of Windows.
-- Shellbags, the application compatibility cache, and replay of registry transaction logs.
-- File-sharing programs other than BitTorrent.
-- The body text of Word 97-2003 documents. Their summary information is read.
+- Replay of registry transaction logs.
+- Shareaza libraries.
 - Text of PDF pages whose fonts use their own encoding, and the content of encrypted PDF files.
-- Full-text indexing. Search matches names, paths, hashes, decoded fields, and the extracted text kept for each hit.
+- Nudity detection, PhotoDNA, and law-enforcement hash sets for child sexual abuse material.
 
-Autopsy 4 is Apache License 2.0, IPED is GNU GPL version 3 or later, and TRACE is MIT. Those projects were used as references for forensic workflow and review ideas. FallbackVisualizer does not include their source code, libraries, or Java modules. Ideas, file formats, and publicly described techniques are not copied as code. If source from one of those projects is added later, its copyright and license notices must be kept, and the combined work must stay under a license compatible with GNU GPL version 3 or later.
+Autopsy 4 is Apache License 2.0, IPED is GNU GPL version 3 or later, and TRACE is MIT. Those projects were used as references for forensic workflow and review ideas. FallbackVisualizer does not include their source code, libraries, or Java modules, and it does not need them installed. Ideas, file formats, and publicly described techniques are not copied as code. If source from one of those projects is added later, its copyright and license notices must be kept, and the combined work must stay under a license compatible with GNU GPL version 3 or later.
+
+The image engine under `vendor/fallbackmounter` is FallbackMounter source, included so the container can probe and export images on its own. FallbackMounter is GNU GPL version 2 or later. Its copyright and license notices stay with those files. The PRONOM signature file keeps the Open Government Licence notice in `vendor/fallbackmounter/share/PRONOM-NOTICE`. FallbackVisualizer as a whole stays GNU GPL version 3 or later.

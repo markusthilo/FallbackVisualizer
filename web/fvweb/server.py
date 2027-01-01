@@ -82,7 +82,7 @@ def resolve_source(raw):
         return real, "export"
     if os.path.isfile(real):
         return real, "image"
-    raise ValueError("source is neither a disk image nor a FallbackMounter export")
+    raise ValueError("source is neither a disk image nor an image export")
 
 
 def evidence_listing():
@@ -309,6 +309,8 @@ class Handler(BaseHTTPRequestHandler):
                         "work_root": work_root(),
                         "case": casefs.case_meta(work_root()),
                         "clients": "shared",
+                        "gpu": os.environ.get("FV_GPU", "0") == "1",
+                        "gpu_name": os.environ.get("FV_GPU_NAME", ""),
                     },
                 )
                 return
@@ -531,6 +533,20 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.send_json(200, row)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "artefacts"] and parts[3] == "similar" and method == "GET":
+                found = db.similar_artefacts(int(parts[2]))
+                if found is None:
+                    self.send_json(404, {"error": "artefact not found"})
+                    return
+                self.send_json(200, found)
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "artefacts"] and parts[3] == "similar-image" and method == "GET":
+                found = db.similar_images(int(parts[2]))
+                if found is None:
+                    self.send_json(404, {"error": "artefact not found"})
+                    return
+                self.send_json(200, found)
+                return
             if len(parts) == 4 and parts[:2] == ["api", "artefacts"] and parts[3] == "content" and method == "GET":
                 self.artefact_content(int(parts[2]), query)
                 return
@@ -581,11 +597,31 @@ class Handler(BaseHTTPRequestHandler):
         for name in ("party", "peer"):
             if len(one(name)) > 300:
                 raise ValueError("%s is too long" % name)
+        regex = one("regex") == "1"
+        if regex and text:
+            try:
+                re.compile(text)
+            except re.error as exc:
+                raise ValueError("regular expression is not valid") from exc
+
+        def size_of(name):
+            raw = one(name)
+            if not raw:
+                return None
+            try:
+                value = int(raw)
+            except ValueError as exc:
+                raise ValueError("%s must be a size in bytes" % name) from exc
+            if value < 0:
+                raise ValueError("%s must be a size in bytes" % name)
+            return value
+
         return {
             "main": one("main"),
             "sub": one("sub"),
             "type": one("type"),
             "query": text,
+            "regex": regex,
             "partitions": self.partition_query(query),
             "tag": one("tag") or None,
             "path": one("path") or None,
@@ -595,6 +631,14 @@ class Handler(BaseHTTPRequestHandler):
             "peer": one("peer") or None,
             "located": one("located") == "1",
             "linked": one("linked") == "1",
+            "size_min": size_of("size_min"),
+            "size_max": size_of("size_max"),
+            "carved": one("carved") == "1",
+            "hide_duplicates": one("hide_duplicates") == "1",
+            "hide_known": one("hide_known") == "1",
+            "attr_key": one("attr_key") if re.fullmatch(r"[A-Za-z0-9_]{1,40}", one("attr_key") or "") else None,
+            "attr_value": one("attr_value") or None,
+            "group": one("group") if one("group") in ("artefact_type", "md5", "language", "dhash") else None,
         }
 
     def artefacts(self, case_id, query):
@@ -611,7 +655,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = int(one("limit") or "100")
         except ValueError as exc:
             raise ValueError("offset and limit must be integers") from exc
-        limit = min(max(limit, 1), 500)
+        limit = min(max(limit, 1), 400)
         self.send_json(200, db.list_artefacts(case_id, self.filter_query(query), offset, limit, one("sort") or "tree"))
 
     def export_csv(self, case_id, query):
@@ -627,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
         rows = db.export_rows(case_id, self.filter_query(query), sort)
         keys = next(rows)
         fixed = ["id", "main_category", "sub_category", "artefact_type", "partition", "volume", "source_path",
-                 "name", "size", "time_utc", "md5", "sha1"]
+                 "name", "size", "time_utc", "md5", "sha1", "sha256", "sha512"]
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="artefacts-case-%d.csv"' % case_id)
@@ -658,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
                     stamp = str(row["mtime"])
             line = [row.get("id"), row.get("main_category"), row.get("sub_category"), row.get("artefact_type"),
                     row.get("partition"), row.get("volume"), row.get("source_path"), row.get("name"),
-                    row.get("size"), stamp, row.get("md5"), row.get("sha1")]
+                    row.get("size"), stamp, row.get("md5"), row.get("sha1"), row.get("sha256"), row.get("sha512")]
             for key in keys:
                 value = attrs.get(key)
                 if isinstance(value, (dict, list)):
@@ -1015,6 +1059,8 @@ def main():
             ensure_case()
     except Exception as exc:
         sys.stderr.write("case catalogue: %s\n" % exc)
+        if ui_mode() == "view":
+            raise
     httpd = ThreadingHTTPServer((host, port), Handler)
     sys.stderr.write("listening on http://%s:%s\n" % (host, port))
     httpd.serve_forever()

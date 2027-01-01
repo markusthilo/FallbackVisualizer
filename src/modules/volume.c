@@ -177,8 +177,8 @@ static int run(const char *export_root, const fv_module *mod)
             free_set(&set);
             return -1;
         }
-        fv_attrs_str(attrs, "source", "fallbackmounter");
-        fv_attrs_str(attrs, "layout", "fallbackmounter-export");
+        fv_attrs_str(attrs, "source", "fv-export");
+        fv_attrs_str(attrs, "layout", "image-export");
         fv_attrs_i64(attrs, "file_count", t->files);
         fv_attrs_i64(attrs, "directory_count", t->dirs);
         fv_attrs_i64(attrs, "byte_count", t->bytes);
@@ -200,7 +200,7 @@ int main(int argc, char **argv)
         .main_category = "Data Source",
         .sub_category = "Layout",
         .artefact_type = "volume",
-        .description = "One exported volume, the content-* and meta-* pair FallbackMounter wrote.",
+        .description = "One exported volume, the content-* and meta-* pair the image exporter wrote.",
         .version = "1",
         .run = run,
     };

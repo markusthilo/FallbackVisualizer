@@ -13,8 +13,8 @@ Usage:
 
   -p, --port PORT         host port for the web UI (default 8080)
   -i, --image IMAGE_FOLDER
-                          folder with EWF/E01 images at the first or second level
-                          (repeat for more than one folder)
+                          folder with EWF/E01 images or Cellebrite UFDR files
+                          at the first or second level (repeat for more folders)
   -h, --help              show this help and exit
   CASE_FOLDER             one writable folder for this case
 
@@ -125,7 +125,7 @@ RESOLVED_IMAGES=()
 for folder in "${IMAGES[@]}"; do
     [ -d "$folder" ] || die "image folder not found: $folder"
     folder=$(CDPATH= cd -- "$folder" && pwd)
-    folder_has_ewf "$folder" || die "no EWF/E01 image at the first or second level of $folder"
+    folder_has_ewf "$folder" || die "no EWF/E01 image or UFDR file at the first or second level of $folder"
     RESOLVED_IMAGES+=("$folder")
 done
 
@@ -166,6 +166,8 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
+gpu_run_args
+
 RUN=(
     --rm -d --name "$NAME" --privileged
     -p "$PORT:8080"
@@ -179,33 +181,9 @@ RUN=(
     -e "FV_CASE_NAME=$(basename "$CASE")"
     -e "FV_HTTP_PORT=8080"
     -v "$(pg_volume):/var/lib/fallbackvisualizer/pgdata"
+    "${GPU_ARGS[@]}"
+    "${GPU_DEV_ARGS[@]}"
 )
-
-MOUNTER=${FV_MOUNTER:-/usr/bin/fallbackmounter}
-if [ -x "$MOUNTER" ]; then
-    RUN+=(-v "$MOUNTER:/usr/bin/fallbackmounter:ro")
-fi
-if [ -f /usr/share/fallbackmounter/pronom-binary-signature.xml ]; then
-    RUN+=(-v /usr/share/fallbackmounter:/usr/share/fallbackmounter:ro)
-fi
-if [ -x /usr/bin/dislocker-fuse ]; then
-    RUN+=(-v /usr/bin/dislocker-fuse:/usr/bin/dislocker-fuse:ro)
-    RUN+=(-v /usr/bin/dislocker-fuse:/usr/bin/dislocker:ro)
-elif [ -x /usr/bin/dislocker ]; then
-    RUN+=(-v /usr/bin/dislocker:/usr/bin/dislocker:ro)
-fi
-if [ -e /usr/lib/libdislocker.so.0.7.2 ]; then
-    RUN+=(-v /usr/lib/libdislocker.so.0.7.2:/usr/lib/libdislocker.so.0.7.2:ro)
-    RUN+=(-v /usr/lib/libdislocker.so.0.7.2:/usr/lib/libdislocker.so.0.7:ro)
-elif [ -e /usr/lib/libdislocker.so.0.7 ]; then
-    RUN+=(-v /usr/lib/libdislocker.so.0.7:/usr/lib/libdislocker.so.0.7:ro)
-fi
-if [ -e /usr/lib/libmbedcrypto.so.3.6.8 ]; then
-    RUN+=(-v /usr/lib/libmbedcrypto.so.3.6.8:/usr/lib/libmbedcrypto.so.3.6.8:ro)
-    RUN+=(-v /usr/lib/libmbedcrypto.so.3.6.8:/usr/lib/libmbedcrypto.so.16:ro)
-elif [ -e /usr/lib/libmbedcrypto.so.16 ]; then
-    RUN+=(-v /usr/lib/libmbedcrypto.so.16:/usr/lib/libmbedcrypto.so.16:ro)
-fi
 
 if [ "$(id -u)" -ne 0 ] && [ "${PODMAN[0]}" != sudo ]; then
     printf 'fallbackproc: starting rootless Podman. Image export needs NBD devices; if processing fails, re-run as root or with passwordless sudo podman.\n' >&2

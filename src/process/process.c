@@ -36,6 +36,20 @@ struct module {
 };
 
 static char g_err[512];
+static char g_profile[32] = "forensic";
+
+static int profile_skip(const char *type)
+{
+    if (!type)
+        return 0;
+    if (strcmp(g_profile, "fast") == 0)
+        return strcmp(type, "ocr-text") == 0 || strcmp(type, "strings-file") == 0 || strcmp(type, "sha512-file") == 0 ||
+               strcmp(type, "image-hash") == 0 || strcmp(type, "video-thumb") == 0 || strcmp(type, "language-file") == 0 ||
+               strcmp(type, "edonkey-file") == 0;
+    if (strcmp(g_profile, "triage") == 0)
+        return strcmp(type, "ocr-text") == 0 || strcmp(type, "video-thumb") == 0;
+    return 0;
+}
 
 static void set_err(const char *msg)
 {
@@ -46,6 +60,19 @@ static const char *env_or(const char *name, const char *fallback)
 {
     const char *value = getenv(name);
     return value && value[0] ? value : fallback;
+}
+
+static const char *mounter_bin(void)
+{
+    const char *env = getenv("FV_MOUNTER");
+
+    if (env && env[0])
+        return env;
+    if (access("/usr/bin/fv-export", X_OK) == 0)
+        return "/usr/bin/fv-export";
+    if (access("build/fv-export", X_OK) == 0)
+        return "build/fv-export";
+    return "fv-export";
 }
 
 static int is_dir(const char *path)
@@ -281,6 +308,40 @@ static int ends_ewf(const char *name)
     return strcmp(ext, ".e01") == 0 || strcmp(ext, ".ex01") == 0 || strcmp(ext, ".s01") == 0;
 }
 
+static int ends_ufdr(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    char ext[8];
+    size_t i;
+    if (!dot)
+        return 0;
+    for (i = 0; dot[i] && i < sizeof ext - 1; i++)
+        ext[i] = (char)tolower((unsigned char)dot[i]);
+    ext[i] = '\0';
+    return strcmp(ext, ".ufdr") == 0;
+}
+
+static int is_ufdr_source(const char *path, const char *name)
+{
+    char report[4096];
+    if (is_file(path) && ends_ufdr(name))
+        return 1;
+    if (!is_dir(path))
+        return 0;
+    if (snprintf(report, sizeof report, "%s/report.xml", path) >= (int)sizeof report)
+        return 0;
+    return is_file(report);
+}
+
+static const char *ufdr_bin(void)
+{
+    if (access("/usr/bin/fv-ufdr", X_OK) == 0)
+        return "/usr/bin/fv-ufdr";
+    if (access("build/fv-ufdr", X_OK) == 0)
+        return "build/fv-ufdr";
+    return "fv-ufdr";
+}
+
 static void image_stem(const char *name, char *out, size_t n)
 {
     const char *dot = strrchr(name, '.');
@@ -303,6 +364,11 @@ static int is_export(const char *path)
             continue;
         if (snprintf(child, sizeof child, "%s/%s", path, de->d_name) >= (int)sizeof child)
             continue;
+        if (strstr(de->d_name, "_info.json") || strcmp(de->d_name, "files.csv") == 0 ||
+            strcmp(de->d_name, "files.sqlite") == 0) {
+            closedir(d);
+            return 1;
+        }
         if (!is_dir(child))
             continue;
         if (strncmp(de->d_name, "meta-", 5) == 0 || strstr(de->d_name, "_meta_") ||
@@ -456,7 +522,7 @@ static int scan_ewf(const char *folder, int level, struct image **list, size_t *
             continue;
         if (snprintf(path, sizeof path, "%s/%s", folder, de->d_name) >= (int)sizeof path)
             continue;
-        if (is_file(path) && ends_ewf(de->d_name)) {
+        if ((is_file(path) && (ends_ewf(de->d_name) || ends_ufdr(de->d_name))) || is_ufdr_source(path, de->d_name)) {
             char real[4096];
             if (!realpath(path, real))
                 snprintf(real, sizeof real, "%s", path);
@@ -637,9 +703,8 @@ static int print_discover(void)
     return 0;
 }
 
-static int hash_file(const char *tool, const char *path, char *out, size_t n)
+static int hash_capture(char *const argv[], char *out, size_t n)
 {
-    char *argv[] = {(char *)tool, (char *)path, NULL};
     fv_buf stdout_buf;
     fv_buf stderr_buf;
     int status = 0;
@@ -658,9 +723,35 @@ static int hash_file(const char *tool, const char *path, char *out, size_t n)
     return out[0] ? 0 : -1;
 }
 
+static int hash_file(const char *tool, const char *path, char *out, size_t n)
+{
+    const char *gpu = getenv("FV_GPU");
+    char *gpu_argv[4];
+    char *cpu_argv[] = {(char *)tool, (char *)path, NULL};
+
+    if (gpu && gpu[0] == '1' && access("/usr/bin/fv-hash-gpu", X_OK) == 0) {
+        gpu_argv[0] = (char *)"fv-hash-gpu";
+        if (strcmp(tool, "md5sum") == 0)
+            gpu_argv[1] = (char *)"md5";
+        else if (strcmp(tool, "sha1sum") == 0)
+            gpu_argv[1] = (char *)"sha1";
+        else
+            gpu_argv[1] = (char *)"sha256";
+        gpu_argv[2] = (char *)path;
+        gpu_argv[3] = NULL;
+        if (hash_capture(gpu_argv, out, n) == 0)
+            return 0;
+    }
+    return hash_capture(cpu_argv, out, n);
+}
+
 static int probe_image(const char *path)
 {
-    char *argv[] = {(char *)env_or("FV_MOUNTER", "fallbackmounter"), "probe", "-j", (char *)path, NULL};
+    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    char *argv[] = {(char *)mounter_bin(), "probe", "-j", (char *)path, NULL};
+    if (is_ufdr_source(path, name)) {
+        argv[0] = (char *)ufdr_bin();
+    }
     fv_buf out;
     fv_buf err;
     int status = 0;
@@ -826,6 +917,8 @@ static int run_modules(const char *export_dir, const char *work, fv_buf *modules
     size_t n = 0;
     size_t i;
 
+    int first = 1;
+
     *artefacts = 0;
     fv_buf_init(modules_json);
     fv_buf_putc(modules_json, '[');
@@ -842,6 +935,14 @@ static int run_modules(const char *export_dir, const char *work, fv_buf *modules
         int count;
         if (snprintf(module_work, sizeof module_work, "%s/%s", work, mods[i].artefact_type) >= (int)sizeof module_work)
             return -1;
+        if (profile_skip(mods[i].artefact_type)) {
+            free(mods[i].path);
+            free(mods[i].binary);
+            free(mods[i].artefact_type);
+            free(mods[i].main_category);
+            free(mods[i].sub_category);
+            continue;
+        }
         if (is_dir(module_work))
             rmtree(module_work);
         if (run_capture(argv, &out, &err, &status) != 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
@@ -854,8 +955,9 @@ static int run_modules(const char *export_dir, const char *work, fv_buf *modules
         fv_buf_free(&err);
         count = count_module_hits(module_work);
         *artefacts += count;
-        if (i)
+        if (!first)
             fv_buf_putc(modules_json, ',');
+        first = 0;
         fv_buf_cstr(modules_json, "{\"artefact_type\":");
         fv_buf_json_string(modules_json, mods[i].artefact_type);
         fv_buf_cstr(modules_json, ",\"binary\":");
@@ -882,7 +984,9 @@ static int run_export(const char *image, const char *export_dir, int carving, in
 {
     char jobs_buf[16];
     char part_buf[32];
-    char *argv[16];
+    char csv_path[4096];
+    char sqlite_path[4096];
+    char *argv[24];
     int argc = 0;
     fv_buf out;
     fv_buf err;
@@ -892,7 +996,28 @@ static int run_export(const char *image, const char *export_dir, int carving, in
         rmtree(export_dir);
     if (mkdir_p(export_dir) != 0)
         return -1;
-    argv[argc++] = (char *)env_or("FV_MOUNTER", "fallbackmounter");
+    {
+        const char *name = strrchr(image, '/') ? strrchr(image, '/') + 1 : image;
+        if (is_ufdr_source(image, name)) {
+            char *ufdr_argv[] = {(char *)ufdr_bin(), "export", (char *)image, (char *)export_dir, NULL};
+            if (run_capture(ufdr_argv, &out, &err, &status) != 0) {
+                set_err("cannot start the UFDR reader");
+                fv_buf_free(&out);
+                fv_buf_free(&err);
+                return -1;
+            }
+            if (!is_export(export_dir)) {
+                snprintf(g_err, sizeof g_err, "%s", err.d && err.d[0] ? err.d : "the UFDR reader did not write an export");
+                fv_buf_free(&out);
+                fv_buf_free(&err);
+                return -1;
+            }
+            fv_buf_free(&out);
+            fv_buf_free(&err);
+            return 0;
+        }
+    }
+    argv[argc++] = (char *)mounter_bin();
     argv[argc++] = "export";
     if (!carving)
         argv[argc++] = "--no-carving";
@@ -906,17 +1031,24 @@ static int run_export(const char *image, const char *export_dir, int carving, in
         argv[argc++] = "-p";
         argv[argc++] = part_buf;
     }
+    if (snprintf(csv_path, sizeof csv_path, "%s/files.csv", export_dir) >= (int)sizeof csv_path ||
+        snprintf(sqlite_path, sizeof sqlite_path, "%s/files.sqlite", export_dir) >= (int)sizeof sqlite_path)
+        return -1;
+    argv[argc++] = "--csv";
+    argv[argc++] = csv_path;
+    argv[argc++] = "--sqlite";
+    argv[argc++] = sqlite_path;
     argv[argc++] = (char *)image;
     argv[argc++] = (char *)export_dir;
     argv[argc] = NULL;
     if (run_capture(argv, &out, &err, &status) != 0) {
-        set_err("cannot start FallbackMounter");
+        set_err("cannot start the image exporter");
         fv_buf_free(&out);
         fv_buf_free(&err);
         return -1;
     }
     if (!is_export(export_dir)) {
-        snprintf(g_err, sizeof g_err, "%s", err.d && err.d[0] ? err.d : "FallbackMounter did not write an export");
+        snprintf(g_err, sizeof g_err, "%s", err.d && err.d[0] ? err.d : "the image exporter did not write an export");
         fv_buf_free(&out);
         fv_buf_free(&err);
         return -1;
@@ -925,6 +1057,62 @@ static int run_export(const char *image, const char *export_dir, int carving, in
     fv_buf_free(&out);
     fv_buf_free(&err);
     return 0;
+}
+
+static const char *expand_bin(void)
+{
+    if (access("/usr/bin/fv-expand", X_OK) == 0)
+        return "/usr/bin/fv-expand";
+    if (access("build/fv-expand", X_OK) == 0)
+        return "build/fv-expand";
+    return "fv-expand";
+}
+
+static int run_expand(const char *export_dir)
+{
+    char *argv[] = {(char *)expand_bin(), (char *)export_dir, NULL};
+    if (strcmp(g_profile, "fast") == 0)
+        return 0;
+    fv_buf out;
+    fv_buf err;
+    int status = 0;
+
+    if (run_capture(argv, &out, &err, &status) != 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        snprintf(g_err, sizeof g_err, "container expansion failed: %s", err.d ? err.d : "");
+        fv_buf_free(&out);
+        fv_buf_free(&err);
+        return -1;
+    }
+    fv_buf_free(&out);
+    fv_buf_free(&err);
+    return 0;
+}
+
+static int partition_ready(const char *dest)
+{
+    char path[4200];
+    char *text;
+    fv_json *json;
+    const char *status;
+
+    if (snprintf(path, sizeof path, "%s/process.json", dest) >= (int)sizeof path)
+        return 0;
+    text = read_file(path, NULL);
+    if (!text)
+        return 0;
+    json = fv_json_parse(text, strlen(text));
+    free(text);
+    if (!json)
+        return 0;
+    status = fv_json_string(fv_json_object_get(json, "status"));
+    if (!status || strcmp(status, "ready") != 0) {
+        fv_json_free(json);
+        return 0;
+    }
+    fv_json_free(json);
+    if (snprintf(path, sizeof path, "%s/export", dest) >= (int)sizeof path)
+        return 0;
+    return is_dir(path);
 }
 
 struct tree_node {
@@ -1373,6 +1561,7 @@ static int process_case(const char *work, const char *request_path)
     char *request_text = NULL;
     int carving = 1;
     int jobs = 0;
+    int restart = 0;
     char started[40];
     fv_buf status;
     fv_buf parts_json;
@@ -1424,10 +1613,20 @@ static int process_case(const char *work, const char *request_path)
             long long jobs64 = 0;
             if (fv_json_bool(fv_json_object_get(request, "carving"), &flag))
                 carving = flag;
+            if (fv_json_bool(fv_json_object_get(request, "restart"), &flag))
+                restart = flag;
             if (fv_json_i64(fv_json_object_get(request, "jobs"), &jobs64))
                 jobs = (int)jobs64;
+            {
+                const char *profile = fv_json_string(fv_json_object_get(request, "profile"));
+                if (profile && (strcmp(profile, "forensic") == 0 || strcmp(profile, "triage") == 0 ||
+                                strcmp(profile, "fast") == 0))
+                    snprintf(g_profile, sizeof g_profile, "%s", profile);
+            }
         }
     }
+    if (strcmp(g_profile, "fast") == 0)
+        carving = 0;
     if (discover(&images, &nimg) != 0) {
         set_err("cannot discover images");
         return -1;
@@ -1437,7 +1636,9 @@ static int process_case(const char *work, const char *request_path)
     for (i = 0; i < nimg; i++) {
         char probe_path[4128];
         char stem_dir[4096];
-        char *argv[] = {(char *)env_or("FV_MOUNTER", "fallbackmounter"), "probe", "-j", images[i].path, NULL};
+        char *argv[] = {(char *)mounter_bin(), "probe", "-j", images[i].path, NULL};
+        if (is_ufdr_source(images[i].path, images[i].name))
+            argv[0] = (char *)ufdr_bin();
         fv_buf out;
         fv_buf err;
         int status_code = 0;
@@ -1469,7 +1670,7 @@ static int process_case(const char *work, const char *request_path)
         fv_buf_free(&out);
         fv_buf_free(&err);
         if (!probe) {
-            set_err("FallbackMounter probe did not return JSON");
+            set_err("the image exporter probe did not return JSON");
             return -1;
         }
         {
@@ -1532,7 +1733,23 @@ static int process_case(const char *work, const char *request_path)
                 continue;
             snprintf(dest, sizeof dest, "%s/%s/%s", work, images[i].stem, part);
             snprintf(label, sizeof label, "%s/%s", images[i].stem, part);
-            {
+            if (!restart && partition_ready(dest)) {
+                char path[4096];
+                char *old = NULL;
+                fv_json *oldj = NULL;
+                long long ready_n = 0;
+                snprintf(path, sizeof path, "%s/process.json", dest);
+                old = read_file(path, NULL);
+                if (old)
+                    oldj = fv_json_parse(old, strlen(old));
+                if (oldj)
+                    fv_json_i64(fv_json_object_get(oldj, "artefacts"), &ready_n);
+                part_artefacts = (int)ready_n;
+                fv_json_free(oldj);
+                free(old);
+                fv_buf_init(&modules_json);
+                fv_buf_cstr(&modules_json, "[]");
+            } else {
                 char export_dir[4128];
                 if (mkdir_p(dest) != 0) {
                     fv_json_free(probe);
@@ -1553,6 +1770,10 @@ static int process_case(const char *work, const char *request_path)
                 write_status(work, status.d);
                 fv_buf_free(&status);
                 if (run_export(images[i].path, export_dir, carving, jobs, part) != 0) {
+                    fv_json_free(probe);
+                    return -1;
+                }
+                if (run_expand(export_dir) != 0) {
                     fv_json_free(probe);
                     return -1;
                 }
@@ -1673,10 +1894,12 @@ static int process_one(const char *work, const char *image, const char *export_d
         export_root = dest;
     }
     if (!export_root || !is_export(export_root)) {
-        set_err("need an image file or a FallbackMounter export");
+        set_err("need an image file or an image export");
         return -1;
     }
     rename_carved_dirs(export_root);
+    if (run_expand(export_root) != 0)
+        return -1;
     if (run_modules(export_root, work, &modules_json, &artefacts) != 0) {
         fv_buf_free(&modules_json);
         return -1;

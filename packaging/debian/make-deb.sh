@@ -17,11 +17,10 @@ Build a Debian package for FallbackVisualizer.
   $0 --skip-build   reuse the existing host build from ./make-bin.sh
 
 The package installs the launchers, man pages, and container sources.
-Runtime needs Podman, Python 3, and curl. FallbackMounter is recommended
-for image export. dislocker is recommended for BitLocker partitions.
-Building the host modules needs a C compiler, Rust, SQLite headers, and
-zlib headers. The first start builds the container image if it is
-missing.
+Runtime needs Podman, Python 3, and curl. Image export is built into
+the container. Building the host modules needs a C compiler,
+SQLite headers, zlib headers, and Linux kernel headers. The first
+start builds the container image if it is missing.
 
 Environment:
   OUTDIR   default: $ROOT/dist
@@ -105,15 +104,13 @@ Maintainer: Markus Thilo <markus.thilo@proton.me>
 Homepage: https://github.com/markusthilo/FallbackVisualizer
 Installed-Size: $SIZE
 Depends: podman, python3, curl, bash, coreutils
-Recommends: sudo, fallbackmounter
-Suggests: dislocker
+Recommends: sudo
 Description: Web review tool for forensic images
- FallbackVisualizer processes EWF/E01 images into a case folder and
+ FallbackVisualizer processes EWF/E01 images and Cellebrite UFDR files into a case folder and
  reviews that case in a browser. Several clients can use the same
  server at once. fallbackproc creates and fills a case. fallbackvis
  opens a processed case. Both commands start one Podman container.
- Image export uses FallbackMounter when that program is installed.
- BitLocker partitions can be exported when dislocker is installed.
+ Image export is built into the container.
 EOF
 chmod 644 "$DEST/DEBIAN/control"
 

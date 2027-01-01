@@ -24,14 +24,24 @@
       <label>Name <input id="case-name" type="text" maxlength="120" autocomplete="off"></label>
       <button type="submit" id="case-save">Create case</button>
       <p class="hint" id="case-status"></p>
-      <p class="hint">Hash sets: put MD5 or SHA1 lists in the case folder under <span class="mono">hashsets</span>.</p>
+      <p class="hint">Hash sets: put MD5, SHA-1, SHA-256, SHA-512, or eDonkey lists, including CSV, in the case folder under <span class="mono">hashsets</span>.</p>
     </form>
     <form id="process-form">
       <h2>Images</h2>
       <p class="hint" id="evidence-hint"></p>
       <div id="image-list"></div>
+      <label>Profile
+        <select id="profile">
+          <option value="forensic" selected>Forensic</option>
+          <option value="triage">Triage</option>
+          <option value="fast">Fast</option>
+        </select>
+      </label>
       <label class="check"><input id="carving" type="checkbox" checked> Carve signatures</label>
+      <label class="check"><input id="restart" type="checkbox"> Restart finished partitions</label>
       <label>Jobs <input id="jobs" type="number" min="1" max="64" value="4"></label>
+      <p class="hint">Forensic runs every module. Triage skips OCR and video stills. Fast skips carving, expansion, OCR, and the slower hashes. Finished partitions are kept unless restart is checked.</p>
+      <p class="hint">Hash sets may also list eDonkey hashes.</p>
       <button type="submit" id="process-start">Process selected partitions</button>
       <p class="hint" id="process-status"></p>
     </form>

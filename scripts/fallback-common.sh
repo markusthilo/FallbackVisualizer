@@ -49,21 +49,37 @@ is_ewf_head() {
     [[ $name =~ \.(e01|ex01|s01)$ ]]
 }
 
+is_ufdr_head() {
+    local name=${1,,}
+    [[ $name =~ \.ufdr$ ]]
+}
+
+is_source_path() {
+    local path=$1
+    local name
+    name=$(basename "$path")
+    if [ -f "$path" ] && { is_ewf_head "$name" || is_ufdr_head "$name"; }; then
+        return 0
+    fi
+    if [ -d "$path" ] && [ -f "$path/report.xml" ]; then
+        return 0
+    fi
+    return 1
+}
+
 folder_has_ewf() {
     local root=$1
     local path name
     shopt -s nullglob
     for path in "$root"/*; do
-        name=$(basename "$path")
-        if [ -f "$path" ] && is_ewf_head "$name"; then
+        if is_source_path "$path"; then
             shopt -u nullglob
             return 0
         fi
         if [ -d "$path" ]; then
             local child
             for child in "$path"/*; do
-                name=$(basename "$child")
-                if [ -f "$child" ] && is_ewf_head "$name"; then
+                if is_source_path "$child"; then
                     shopt -u nullglob
                     return 0
                 fi
@@ -106,6 +122,15 @@ setup_runtime() {
 }
 
 ensure_image() {
+    local rootless_id sudo_id
+    if [ "${PODMAN[0]}" = sudo ] && podman image exists "$IMAGE"; then
+        rootless_id=$(podman image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null || true)
+        sudo_id=$(sudo podman image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null || true)
+        if [ -n "$rootless_id" ] && [ "$rootless_id" != "$sudo_id" ]; then
+            podman save "$IMAGE" | sudo podman load >/dev/null
+            return 0
+        fi
+    fi
     if "${PODMAN[@]}" image exists "$IMAGE"; then
         return 0
     fi
@@ -115,6 +140,52 @@ ensure_image() {
     fi
     [ -f "$PROJECT/Containerfile" ] || die "container image $IMAGE is missing and Containerfile was not found"
     "${PODMAN[@]}" build -t "$IMAGE" -f "$PROJECT/Containerfile" "$PROJECT"
+}
+
+host_nvidia_present() {
+    [ -c /dev/nvidiactl ] && [ -c /dev/nvidia0 ]
+}
+
+nvidia_devices() {
+    local d
+    shopt -s nullglob
+    for d in /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia-modeset /dev/nvidia[0-9]*; do
+        [ -c "$d" ] && printf '%s\n' "$d"
+    done
+    shopt -u nullglob
+}
+
+gpu_device_args() {
+    local d
+    GPU_DEV_ARGS=()
+    while IFS= read -r d; do
+        GPU_DEV_ARGS+=(--device "$d")
+    done < <(nvidia_devices)
+}
+
+probe_gpu() {
+    host_nvidia_present || return 1
+    gpu_device_args
+    [ ${#GPU_DEV_ARGS[@]} -gt 0 ] || return 1
+    "${PODMAN[@]}" run --rm \
+        "${GPU_DEV_ARGS[@]}" \
+        --entrypoint /usr/bin/fv-gpu-check \
+        "$IMAGE"
+}
+
+gpu_run_args() {
+    GPU_ARGS=()
+    GPU_DEV_ARGS=()
+    GPU_READY=0
+    if probe_gpu >/dev/null 2>&1; then
+        GPU_READY=1
+        GPU_ARGS+=(-e "FV_GPU_REQUEST=1")
+        printf '%s: NVIDIA GPU is present and available inside Podman\n' "$PROG"
+    else
+        GPU_DEV_ARGS=()
+        GPU_ARGS+=(-e "FV_GPU_REQUEST=0")
+        printf '%s: NVIDIA GPU is not available inside Podman; processing stays on the CPU\n' "$PROG" >&2
+    fi
 }
 
 stop_container() {

@@ -1,4 +1,4 @@
-.TH FALLBACKPROC 1 "29 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
+.TH FALLBACKPROC 1 "1 January 2027" "FallbackVisualizer 0.1.0" "User Commands"
 .SH NAME
 fallbackproc \- create a case and process forensic images into it
 .SH SYNOPSIS
@@ -25,8 +25,8 @@ Several browsers can use the same server at once.
 Each
 .I IMAGE_FOLDER
 is mounted read-only.
-The folder must contain EWF/E01 images at the first level, or in
-folders directly under it.
+The folder must contain EWF/E01 images or Cellebrite UFDR files at
+the first level, or in folders directly under it.
 Several images at that second level are allowed.
 Only one
 .I CASE_FOLDER
@@ -37,9 +37,12 @@ The case folder is created if needed and mounted at
 The processing page lists the mounted images and starts the C
 processor.
 .B fv\-process
-hashes each image, exports each selected partition with
-.BR fallbackmounter (1),
+hashes each image, exports each selected partition with the in-tree
+.B fv\-export
+program, expands ZIP, gzip, tar, RAR, and 7z members and mail attachments,
 then runs every native module.
+The processing page offers forensic, triage, and fast profiles.
+Finished partitions are kept when processing starts again, unless restart is requested.
 Partition contents stay in their own folders under the case.
 Each partition folder gets its own
 .IR files.json ,
@@ -56,13 +59,16 @@ Image export opens NBD devices.
 The starter uses rootful Podman when passwordless
 .B sudo podman
 is available.
-If the host has
-.BR fallbackmounter (1),
-the starter mounts that program into the container.
-If the host has
-.BR dislocker ,
-the starter also mounts it, with the libraries it needs, so a
-BitLocker partition can be exported.
+The container already contains
+.B fv\-export
+and does not need FallbackMounter or
+.B dislocker
+on the host.
+The image also contains the NVIDIA userspace driver and CUDA.
+The starter uses the GPU only after
+.B fv\-gpu\-check
+finds an NVIDIA GPU available inside Podman.
+Otherwise hashing stays on the CPU.
 If the container image is missing, the starter builds it from the
 installed
 .I Containerfile
@@ -85,7 +91,7 @@ and
 are also accepted.
 .TP
 .BR \-i ", " \-\-image " " \fIIMAGE_FOLDER\fR
-Folder with EWF/E01 images at the first or second level.
+Folder with EWF/E01 images or Cellebrite UFDR files at the first or second level.
 Repeat the option for more than one folder.
 .B \-\-image=\fIIMAGE_FOLDER\fR
 and
@@ -120,7 +126,7 @@ reads this file and does not rebuild the case from the images.
 Files/folder tree for review.
 .TP
 .I CASE_FOLDER/<image>/<partition>/export
-Complete FallbackMounter export of that partition.
+Complete image export of that partition.
 .TP
 .I CASE_FOLDER/<image>/<partition>/files.json
 Files/folder tree of that partition.
@@ -129,7 +135,6 @@ Files/folder tree of that partition.
 Processing status of that partition.
 .SH SEE ALSO
 .BR fallbackvis (1),
-.BR fallbackmounter (1),
 .BR podman (1)
 .SH AUTHOR
 Markus Thilo <markus.thilo@proton.me>

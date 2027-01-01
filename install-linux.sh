@@ -18,6 +18,7 @@ for need in \
 	fallbackvis \
 	scripts/fallback-common.sh \
 	scripts/entrypoint.sh \
+	scripts/gpu-check.sh \
 	Containerfile \
 	Makefile \
 	VERSION \
@@ -26,7 +27,10 @@ for need in \
 	man/man1/fallbackproc.1 \
 	man/man1/fallbackvis.1 \
 	icons/appicon.png \
-	sql/schema.sql
+	sql/schema.sql \
+	vendor/fallbackmounter/Makefile \
+	vendor/fallbackmounter/src/main.c \
+	vendor/fallbackmounter/share/pronom-binary-signature.xml
 do
 	if [ ! -e "$need" ]; then
 		echo "Missing ./$need" >&2
@@ -41,6 +45,9 @@ copy_tree() {
 	install -d "$dest"
 	while IFS= read -r -d '' path; do
 		rel=${path#"$src"/}
+		case $rel in
+			*.o|fallbackmounter) continue ;;
+		esac
 		if [ -d "$path" ]; then
 			install -d "$dest/$rel"
 		elif [ -f "$path" ]; then
@@ -72,6 +79,7 @@ copy_tree web "$SHARE/web"
 copy_tree sql "$SHARE/sql"
 copy_tree scripts "$SHARE/scripts"
 copy_tree man "$SHARE/man"
+copy_tree vendor "$SHARE/vendor"
 install -m 644 scripts/fallback-common.sh "$SHARE/fallback-common.sh"
 install -m 644 LICENSE "$SHARE/LICENSE"
 install -m 644 DISCLAIMER "$SHARE/DISCLAIMER"

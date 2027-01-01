@@ -1,8 +1,10 @@
 #include "fv.h"
 
+#include "hash.h"
 #include "json.h"
 #include "util.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -271,6 +273,70 @@ static int detect_pair(const char *name, char *volume, size_t vlen, char *meta, 
     return 1;
 }
 
+static int is_volume_name(const char *name)
+{
+    const char *p;
+
+    if (!name || !name[0])
+        return 0;
+    if (strcmp(name, "carved") == 0)
+        return 1;
+    if (strlen(name) > 7 && strcmp(name + strlen(name) - 7, ".carved") == 0)
+        return 1;
+    if ((name[0] == 'p' || name[0] == 'o') && isdigit((unsigned char)name[1])) {
+        p = name + 1;
+        while (isdigit((unsigned char)*p))
+            p++;
+        if (*p == 's' && isdigit((unsigned char)p[1])) {
+            p++;
+            while (isdigit((unsigned char)*p))
+                p++;
+        }
+        return *p == '\0';
+    }
+    return 0;
+}
+
+static int find_tree_volume(const char *export_root, const char *volume, char *rel, size_t relen)
+{
+    struct name_list names;
+    size_t i;
+
+    if (list_dir(export_root, &names) != 0)
+        return -1;
+    for (i = 0; i < names.n; i++) {
+        char image[4096];
+        char child[4096];
+        struct stat st;
+        struct name_list vols;
+        size_t j;
+
+        if (snprintf(image, sizeof image, "%s/%s", export_root, names.v[i]) >= (int)sizeof image)
+            continue;
+        if (lstat(image, &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+        if (list_dir(image, &vols) != 0)
+            continue;
+        for (j = 0; j < vols.n; j++) {
+            if (!is_volume_name(vols.v[j]) || strcmp(vols.v[j], volume) != 0)
+                continue;
+            if (snprintf(child, sizeof child, "%s/%s", names.v[i], vols.v[j]) >= (int)sizeof child)
+                continue;
+            if (snprintf(rel, relen, "%s", child) >= (int)relen) {
+                name_free(&vols);
+                name_free(&names);
+                return -1;
+            }
+            name_free(&vols);
+            name_free(&names);
+            return 0;
+        }
+        name_free(&vols);
+    }
+    name_free(&names);
+    return -1;
+}
+
 int fv_export_pair(const char *export_root, const char *volume, char *meta, size_t mlen, char *content, size_t clen)
 {
     struct name_list names;
@@ -298,7 +364,13 @@ int fv_export_pair(const char *export_root, const char *volume, char *meta, size
         break;
     }
     name_free(&names);
-    return found ? 0 : -1;
+    if (found)
+        return 0;
+    if (find_tree_volume(export_root, volume, meta, mlen) != 0)
+        return -1;
+    if (snprintf(content, clen, "%s", meta) >= (int)clen)
+        return -1;
+    return 0;
 }
 
 static int fill_common_paths(fv_record *rec, const struct walk *w, const char *rel)
@@ -544,6 +616,589 @@ static int walk_dir(struct walk *w, const char *rel)
     return rc;
 }
 
+struct cat_row {
+    char *exported;
+    char *volume;
+    char *filesystem;
+    char *name;
+    char *type;
+    char *mode;
+    char *permissions;
+    char *md5;
+    char *sha1;
+    char *hash_skipped;
+    char *link;
+    char *error;
+    char *fs_meta;
+    char *how;
+    char *puid;
+    char *format;
+    char *pronom;
+    long long uid, gid, size, nlink, inode, atime, mtime, ctime, offset, length;
+    int has_uid, has_gid, has_size, has_nlink, has_inode, has_atime, has_mtime, has_ctime;
+    int has_offset, has_length;
+    struct cat_row *next;
+};
+
+struct catalog {
+    struct cat_row **buckets;
+    size_t nb;
+};
+
+static unsigned hash_key(const char *s)
+{
+    unsigned h = 2166136261u;
+    while (s && *s) {
+        h ^= (unsigned char)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void cat_row_free(struct cat_row *row)
+{
+    if (!row)
+        return;
+    free(row->exported);
+    free(row->volume);
+    free(row->filesystem);
+    free(row->name);
+    free(row->type);
+    free(row->mode);
+    free(row->permissions);
+    free(row->md5);
+    free(row->sha1);
+    free(row->hash_skipped);
+    free(row->link);
+    free(row->error);
+    free(row->fs_meta);
+    free(row->how);
+    free(row->puid);
+    free(row->format);
+    free(row->pronom);
+    free(row);
+}
+
+static void catalog_free(struct catalog *cat)
+{
+    size_t i;
+    if (!cat || !cat->buckets)
+        return;
+    for (i = 0; i < cat->nb; i++) {
+        struct cat_row *row = cat->buckets[i];
+        while (row) {
+            struct cat_row *next = row->next;
+            cat_row_free(row);
+            row = next;
+        }
+    }
+    free(cat->buckets);
+    cat->buckets = NULL;
+}
+
+static struct cat_row *catalog_find(const struct catalog *cat, const char *exported)
+{
+    struct cat_row *row;
+    if (!cat || !cat->buckets || !exported)
+        return NULL;
+    row = cat->buckets[hash_key(exported) % cat->nb];
+    while (row) {
+        if (strcmp(row->exported, exported) == 0)
+            return row;
+        row = row->next;
+    }
+    return NULL;
+}
+
+static int csv_next(const char **p, char *out, size_t outlen)
+{
+    size_t n = 0;
+    const char *s = *p;
+
+    if (!s)
+        return -1;
+    if (*s == '"') {
+        s++;
+        while (*s) {
+            if (*s == '"') {
+                if (s[1] == '"') {
+                    if (n + 1 < outlen)
+                        out[n++] = '"';
+                    s += 2;
+                    continue;
+                }
+                s++;
+                break;
+            }
+            if (n + 1 < outlen)
+                out[n++] = *s;
+            s++;
+        }
+    } else {
+        while (*s && *s != ',' && *s != '\n' && *s != '\r') {
+            if (n + 1 < outlen)
+                out[n++] = *s;
+            s++;
+        }
+    }
+    out[n] = '\0';
+    if (*s == ',')
+        s++;
+    *p = s;
+    return 0;
+}
+
+static int parse_i64_field(const char *s, long long *out, int *has)
+{
+    char *end = NULL;
+    if (!s || !s[0])
+        return 0;
+    *out = strtoll(s, &end, 10);
+    if (!end || *end)
+        return -1;
+    *has = 1;
+    return 0;
+}
+
+static char *dup_or_null(const char *s)
+{
+    return s && s[0] ? fv_strdup(s) : NULL;
+}
+
+static int catalog_add(struct catalog *cat, char **fields, int nfields)
+{
+    struct cat_row *row;
+    unsigned slot;
+
+    if (nfields < 2 || !fields[1][0])
+        return 0;
+    row = calloc(1, sizeof *row);
+    if (!row)
+        return -1;
+    row->exported = fv_strdup(fields[1]);
+    if (!row->exported) {
+        free(row);
+        return -1;
+    }
+    if (nfields > 2)
+        row->volume = dup_or_null(fields[2]);
+    if (nfields > 3)
+        row->filesystem = dup_or_null(fields[3]);
+    if (nfields > 4)
+        row->name = dup_or_null(fields[4]);
+    if (nfields > 5)
+        row->type = dup_or_null(fields[5]);
+    if (nfields > 6)
+        row->mode = dup_or_null(fields[6]);
+    if (nfields > 7)
+        row->permissions = dup_or_null(fields[7]);
+    if (nfields > 8)
+        parse_i64_field(fields[8], &row->uid, &row->has_uid);
+    if (nfields > 9)
+        parse_i64_field(fields[9], &row->gid, &row->has_gid);
+    if (nfields > 10)
+        parse_i64_field(fields[10], &row->size, &row->has_size);
+    if (nfields > 11)
+        parse_i64_field(fields[11], &row->nlink, &row->has_nlink);
+    if (nfields > 12)
+        parse_i64_field(fields[12], &row->inode, &row->has_inode);
+    if (nfields > 16)
+        parse_i64_field(fields[16], &row->atime, &row->has_atime);
+    if (nfields > 18)
+        parse_i64_field(fields[18], &row->mtime, &row->has_mtime);
+    if (nfields > 20)
+        parse_i64_field(fields[20], &row->ctime, &row->has_ctime);
+    if (nfields > 23)
+        row->md5 = dup_or_null(fields[23]);
+    if (nfields > 24)
+        row->sha1 = dup_or_null(fields[24]);
+    if (nfields > 25)
+        row->hash_skipped = dup_or_null(fields[25]);
+    if (nfields > 26)
+        row->link = dup_or_null(fields[26]);
+    if (nfields > 27)
+        row->error = dup_or_null(fields[27]);
+    if (nfields > 28)
+        row->fs_meta = dup_or_null(fields[28]);
+    if (nfields > 29)
+        parse_i64_field(fields[29], &row->offset, &row->has_offset);
+    if (nfields > 30)
+        parse_i64_field(fields[30], &row->length, &row->has_length);
+    if (nfields > 31)
+        row->how = dup_or_null(fields[31]);
+    if (nfields > 32)
+        row->puid = dup_or_null(fields[32]);
+    if (nfields > 33)
+        row->format = dup_or_null(fields[33]);
+    if (nfields > 34)
+        row->pronom = dup_or_null(fields[34]);
+    slot = hash_key(row->exported) % cat->nb;
+    row->next = cat->buckets[slot];
+    cat->buckets[slot] = row;
+    return 0;
+}
+
+static char *read_text_file(const char *path, size_t *out_len, size_t max_len)
+{
+    struct stat st;
+    int fd;
+    char *buf;
+    size_t got = 0;
+
+    *out_len = 0;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return NULL;
+    if (st.st_size < 0 || (unsigned long long)st.st_size > max_len)
+        return NULL;
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return NULL;
+    buf = malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        close(fd);
+        return NULL;
+    }
+    while (got < (size_t)st.st_size) {
+        ssize_t n = read(fd, buf + got, (size_t)st.st_size - got);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            free(buf);
+            close(fd);
+            return NULL;
+        }
+        if (n == 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    buf[got] = '\0';
+    *out_len = got;
+    return buf;
+}
+
+static int catalog_load(const char *export_root, struct catalog *cat)
+{
+    char path[4096];
+    char *text = NULL;
+    size_t len = 0;
+    const char *p;
+    int first = 1;
+
+    memset(cat, 0, sizeof *cat);
+    if (snprintf(path, sizeof path, "%s/files.csv", export_root) >= (int)sizeof path)
+        return 0;
+    text = read_text_file(path, &len, 512ull * 1024ull * 1024ull);
+    if (!text)
+        return 0;
+    cat->nb = 4096;
+    cat->buckets = calloc(cat->nb, sizeof *cat->buckets);
+    if (!cat->buckets) {
+        free(text);
+        return -1;
+    }
+    p = text;
+    while (*p) {
+        char *fields[40];
+        char storage[40][4096];
+        int n = 0;
+        const char *line = p;
+        while (*p && *p != '\n')
+            p++;
+        if (*p == '\n')
+            p++;
+        if (first) {
+            first = 0;
+            continue;
+        }
+        if (line[0] == '\n' || line[0] == '\r' || line[0] == '\0')
+            continue;
+        while (n < 40) {
+            csv_next(&line, storage[n], sizeof storage[n]);
+            fields[n] = storage[n];
+            n++;
+            if (*line == '\0' || *line == '\n' || *line == '\r')
+                break;
+        }
+        if (catalog_add(cat, fields, n) != 0) {
+            free(text);
+            catalog_free(cat);
+            return -1;
+        }
+    }
+    free(text);
+    return 0;
+}
+
+static void mode_text(mode_t mode, char *out, size_t n)
+{
+    snprintf(out, n, "%07o", (unsigned)mode);
+}
+
+static void perm_text(mode_t mode, char *out, size_t n)
+{
+    snprintf(out, n, "%c%c%c%c%c%c%c%c%c", mode & S_IRUSR ? 'r' : '-', mode & S_IWUSR ? 'w' : '-',
+             mode & S_IXUSR ? 'x' : '-', mode & S_IRGRP ? 'r' : '-', mode & S_IWGRP ? 'w' : '-',
+             mode & S_IXGRP ? 'x' : '-', mode & S_IROTH ? 'r' : '-', mode & S_IWOTH ? 'w' : '-',
+             mode & S_IXOTH ? 'x' : '-');
+}
+
+static int hash_file_hex(const char *path, char md5[33], char sha1[41])
+{
+    unsigned char *buf;
+    unsigned char md5b[16];
+    unsigned char sha1b[20];
+    fv_sha1 ctx;
+    struct stat st;
+    int fd;
+    size_t got = 0;
+
+    md5[0] = '\0';
+    sha1[0] = '\0';
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+        return -1;
+    if ((unsigned long long)st.st_size > 1024ull * 1024ull * 1024ull)
+        return 0;
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    buf = malloc(st.st_size ? (size_t)st.st_size : 1);
+    if (!buf) {
+        close(fd);
+        return -1;
+    }
+    while (got < (size_t)st.st_size) {
+        ssize_t n = read(fd, buf + got, (size_t)st.st_size - got);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            free(buf);
+            close(fd);
+            return -1;
+        }
+        if (n == 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    fv_md5_once(buf, got, md5b);
+    fv_sha1_init(&ctx);
+    fv_sha1_update(&ctx, buf, got);
+    fv_sha1_final(&ctx, sha1b);
+    free(buf);
+    fv_hex(md5b, 16, md5);
+    fv_hex(sha1b, 20, sha1);
+    return 0;
+}
+
+static int fill_tree_record(fv_record *rec, const struct catalog *cat, const char *export_root, const char *volume,
+                            const char *rel_export, const char *rel_fs, const char *name, const struct stat *st)
+{
+    char abs[4096];
+    char mode[16];
+    char perm[16];
+    char md5[33];
+    char sha1[41];
+    const struct cat_row *row = catalog_find(cat, rel_export);
+    char source[4097];
+
+    memset(rec, 0, sizeof *rec);
+    rec->volume = fv_strdup(volume);
+    rec->name = fv_strdup(row && row->name ? row->name : name);
+    rec->export_root = export_root;
+    rec->meta_path = fv_strdup(rel_export);
+    rec->content_path = fv_strdup(rel_export);
+    if (rel_fs && rel_fs[0])
+        snprintf(source, sizeof source, "/%s", rel_fs);
+    else
+        snprintf(source, sizeof source, "/");
+    rec->source_path = fv_strdup(source);
+    if (S_ISDIR(st->st_mode))
+        rec->type = fv_strdup(row && row->type ? row->type : "directory");
+    else if (S_ISLNK(st->st_mode))
+        rec->type = fv_strdup(row && row->type ? row->type : "symlink");
+    else
+        rec->type = fv_strdup(row && row->type ? row->type : "file");
+    mode_text(st->st_mode, mode, sizeof mode);
+    perm_text(st->st_mode, perm, sizeof perm);
+    rec->mode = fv_strdup(row && row->mode ? row->mode : mode);
+    rec->permissions = fv_strdup(row && row->permissions ? row->permissions : perm);
+    rec->uid = row && row->has_uid ? row->uid : (long long)st->st_uid;
+    rec->gid = row && row->has_gid ? row->gid : (long long)st->st_gid;
+    rec->size = row && row->has_size ? row->size : (long long)st->st_size;
+    rec->nlink = row && row->has_nlink ? row->nlink : (long long)st->st_nlink;
+    rec->inode = row && row->has_inode ? row->inode : (long long)st->st_ino;
+    rec->atime = row && row->has_atime ? row->atime : (long long)st->st_atime;
+    rec->mtime = row && row->has_mtime ? row->mtime : (long long)st->st_mtime;
+    rec->ctime = row && row->has_ctime ? row->ctime : (long long)st->st_ctime;
+    rec->has_uid = rec->has_gid = rec->has_size = rec->has_nlink = rec->has_inode = 1;
+    rec->has_atime = rec->has_mtime = rec->has_ctime = 1;
+    if (row) {
+        rec->md5 = dup_or_null(row->md5);
+        rec->sha1 = dup_or_null(row->sha1);
+        rec->hash_skipped = dup_or_null(row->hash_skipped);
+        rec->link_target = dup_or_null(row->link);
+        rec->error = dup_or_null(row->error);
+        rec->fstype = dup_or_null(row->filesystem);
+        rec->filesystem_json = dup_or_null(row->fs_meta);
+        rec->carve_how = dup_or_null(row->how);
+        rec->puid = dup_or_null(row->puid);
+        rec->format_name = dup_or_null(row->format);
+        rec->pronom_version = dup_or_null(row->pronom);
+        rec->offset = row->offset;
+        rec->length = row->length;
+        rec->has_offset = row->has_offset;
+        rec->has_length = row->has_length;
+    }
+    rec->carved = (row && row->type && strcmp(row->type, "carved") == 0) || rec->puid != NULL ||
+                  strstr(volume, "carved") != NULL;
+    if (join2(abs, sizeof abs, export_root, rel_export) != 0)
+        return -1;
+    if (S_ISREG(st->st_mode)) {
+        rec->abs_content = fv_strdup(abs);
+        if (!rec->md5 || !rec->sha1) {
+            if (hash_file_hex(abs, md5, sha1) == 0) {
+                if (!rec->md5 && md5[0])
+                    rec->md5 = fv_strdup(md5);
+                if (!rec->sha1 && sha1[0])
+                    rec->sha1 = fv_strdup(sha1);
+            }
+        }
+    } else if (S_ISLNK(st->st_mode) && !rec->link_target) {
+        char target[4096];
+        ssize_t n = readlink(abs, target, sizeof target - 1);
+        if (n > 0) {
+            target[n] = '\0';
+            rec->link_target = fv_strdup(target);
+        }
+    }
+    return rec->volume && rec->name && rec->type && rec->source_path && rec->meta_path && rec->content_path ? 0
+                                                                                                          : -1;
+}
+
+static int walk_tree_dir(struct walk *w, const struct catalog *cat, const char *volume_rel, const char *rel,
+                         const char *volume)
+{
+    char dirpath[4096];
+    struct name_list names;
+    size_t i;
+    int rc = 0;
+
+    if (w->depth > 40) {
+        set_err("export tree is too deep");
+        return -1;
+    }
+    if (rel[0]) {
+        if (snprintf(dirpath, sizeof dirpath, "%s/%s/%s", w->export_root, volume_rel, rel) >= (int)sizeof dirpath) {
+            set_err("path too long");
+            return -1;
+        }
+    } else if (snprintf(dirpath, sizeof dirpath, "%s/%s", w->export_root, volume_rel) >= (int)sizeof dirpath) {
+        set_err("path too long");
+        return -1;
+    }
+    if (list_dir(dirpath, &names) != 0) {
+        set_err("cannot read export directory");
+        return -1;
+    }
+    for (i = 0; i < names.n; i++) {
+        char child_fs[4096];
+        char child_export[4096];
+        char full[4096];
+        struct stat st;
+        fv_record rec;
+        const char *name = names.v[i];
+
+        if (rel[0]) {
+            if (snprintf(child_fs, sizeof child_fs, "%s/%s", rel, name) >= (int)sizeof child_fs) {
+                set_err("path too long");
+                rc = -1;
+                break;
+            }
+        } else if (snprintf(child_fs, sizeof child_fs, "%s", name) >= (int)sizeof child_fs) {
+            set_err("path too long");
+            rc = -1;
+            break;
+        }
+        if (snprintf(child_export, sizeof child_export, "%s/%s", volume_rel, child_fs) >= (int)sizeof child_export ||
+            snprintf(full, sizeof full, "%s/%s", dirpath, name) >= (int)sizeof full) {
+            set_err("path too long");
+            rc = -1;
+            break;
+        }
+        if (lstat(full, &st) != 0)
+            continue;
+        if (fill_tree_record(&rec, cat, w->export_root, volume, child_export, child_fs, name, &st) != 0) {
+            rec_clear(&rec);
+            set_err("out of memory");
+            rc = -1;
+            break;
+        }
+        if (emit_record(w, &rec) != 0) {
+            rc = -1;
+            break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            w->depth++;
+            rc = walk_tree_dir(w, cat, volume_rel, child_fs, volume);
+            w->depth--;
+            if (rc != 0)
+                break;
+        }
+    }
+    name_free(&names);
+    return rc;
+}
+
+static int walk_tree_export(struct walk *w)
+{
+    struct name_list names;
+    struct catalog cat;
+    size_t i;
+    int saw = 0;
+
+    if (catalog_load(w->export_root, &cat) != 0) {
+        set_err("cannot read export catalog");
+        return -1;
+    }
+    if (list_dir(w->export_root, &names) != 0) {
+        catalog_free(&cat);
+        set_err("cannot open export directory");
+        return -1;
+    }
+    for (i = 0; i < names.n; i++) {
+        char image[4096];
+        struct stat st;
+        struct name_list vols;
+        size_t j;
+
+        if (snprintf(image, sizeof image, "%s/%s", w->export_root, names.v[i]) >= (int)sizeof image)
+            continue;
+        if (lstat(image, &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+        if (list_dir(image, &vols) != 0)
+            continue;
+        for (j = 0; j < vols.n; j++) {
+            char volume_rel[4096];
+            if (!is_volume_name(vols.v[j]))
+                continue;
+            if (snprintf(volume_rel, sizeof volume_rel, "%s/%s", names.v[i], vols.v[j]) >= (int)sizeof volume_rel)
+                continue;
+            saw = 1;
+            if (walk_tree_dir(w, &cat, volume_rel, "", vols.v[j]) != 0) {
+                name_free(&vols);
+                name_free(&names);
+                catalog_free(&cat);
+                return -1;
+            }
+        }
+        name_free(&vols);
+    }
+    name_free(&names);
+    catalog_free(&cat);
+    return saw ? 0 : -1;
+}
+
 int fv_walk(const char *export_root, int (*cb)(const fv_record *rec, void *user), void *user)
 {
     struct name_list names;
@@ -594,9 +1249,11 @@ int fv_walk(const char *export_root, int (*cb)(const fv_record *rec, void *user)
         }
     }
     name_free(&names);
-    if (!saw) {
-        set_err("not a FallbackMounter export (no meta directory)");
-        return -1;
-    }
-    return 0;
+    if (saw)
+        return 0;
+    if (walk_tree_export(&w) == 0)
+        return 0;
+    if (!g_walk_err[0])
+        set_err("not an image export (no volume tree)");
+    return -1;
 }

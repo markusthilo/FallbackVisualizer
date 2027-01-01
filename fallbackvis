@@ -139,6 +139,8 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
+gpu_run_args
+
 RUN=(
     --rm -d --name "$NAME"
     -p "$PORT:8080"
@@ -148,6 +150,8 @@ RUN=(
     -e "FV_CASE_NAME=$(basename "$CASE")"
     -e "FV_HTTP_PORT=8080"
     -v "$(pg_volume):/var/lib/fallbackvisualizer/pgdata"
+    "${GPU_ARGS[@]}"
+    "${GPU_DEV_ARGS[@]}"
 )
 
 "${PODMAN[@]}" run "${RUN[@]}" "$IMAGE" >/dev/null

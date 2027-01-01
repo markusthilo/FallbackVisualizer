@@ -9,8 +9,8 @@ cd "$(dirname "$0")"
 BUILD_DEB=0
 usage() {
 	cat <<EOF
-Build FallbackVisualizer modules and fv-process.
-Needs gcc, make, rustc, SQLite, and zlib.
+Build FallbackVisualizer modules, fv-process, and the in-tree image exporter.
+Needs gcc, make, SQLite, zlib, libjpeg, libpng, and Linux kernel headers.
 
   $0
   $0 --deb     then build a Debian package into dist/ (needs dpkg-deb)

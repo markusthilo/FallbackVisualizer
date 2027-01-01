@@ -74,9 +74,11 @@ def main():
     chart = get_json(base, root + "/histogram")
     check("histogram totals", chart["total"] > 0 and sum(item["n"] for item in chart["buckets"]) == chart["total"],
           "total %s" % chart.get("total"))
-    check("histogram splits by main category", "Communication" in chart["categories"], str(chart["categories"]))
-    part = get_json(base, root + "/histogram?main=Communication")
-    check("histogram splits a main category by sub category", "Messages" in part["categories"], str(part["categories"]))
+    check("histogram splits by main category",
+          "Instant Messages Artifacts" in chart["categories"] or "SMS Messages" in chart["categories"],
+          str(chart["categories"]))
+    part = get_json(base, root + "/histogram?main=Instant Messages Artifacts")
+    check("histogram splits a main category by sub category", "Instant Messages" in part["categories"], str(part["categories"]))
     day = chart["buckets"][-1]["t"]
     listed = get_json(base, root + "/artefacts?from=%d&to=%d&limit=1" % (day, day + 86400))
     check("time range filter matches the bar", chart["unit"] != "day" or listed["total"] == chart["buckets"][-1]["n"],
@@ -165,6 +167,87 @@ def main():
     check("unknown artefact", status == 404, str(status))
     status, _, _ = fetch(base, root + "/artefacts?from=yesterday")
     check("bad time is refused", status == 400, str(status))
+
+    # Full-text search, regular expressions, and the extra review filters.
+    found = get_json(base, root + "/artefacts?q=ledger&limit=20")
+    check("full-text search finds ledger", found["total"] > 0, str(found["total"]))
+    money = get_json(base, root + "/artefacts?type=money-hit&limit=5")
+    check("money hits", money["total"] >= 1 and any("4,800.00 EUR" in ((row.get("attributes") or {}).get("keyword") or "")
+          for row in money["artefacts"]), str(money["total"]))
+    sha512 = get_json(base, root + "/artefacts?type=sha512-file&limit=1")
+    check("sha512 artefacts", sha512["total"] >= 1 and len((sha512["artefacts"][0].get("sha512") or
+          (sha512["artefacts"][0].get("attributes") or {}).get("sha512") or "")) == 128, str(sha512["artefacts"][:1]))
+    expanded = get_json(base, root + "/artefacts?q=2023.txt&limit=20")
+    check("expanded archive member", any((row.get("source_path") or "").endswith("/2023.txt")
+          and "__expanded__" in (row.get("source_path") or "") for row in expanded["artefacts"]),
+          str([row.get("source_path") for row in expanded["artefacts"][:8]]))
+    regex = get_json(base, root + "/artefacts?q=4%2C800%5C.00%20EUR&regex=1&limit=20")
+    check("regex search", regex["total"] >= 1, str(regex["total"]))
+    status, _, body = fetch(base, root + "/artefacts?q=%5B&regex=1")
+    check("bad regex is refused", status == 400, str(status) + " " + body.decode("utf-8", "replace")[:120])
+    sized = get_json(base, root + "/artefacts?type=file-record&size_min=200&size_max=300&limit=50")
+    check("size filter", sized["total"] >= 1 and all(200 <= (row.get("size") or 0) <= 300 for row in sized["artefacts"]),
+          str(sized["total"]))
+    notes = get_json(base, root + "/artefacts?type=file-record&q=notes&limit=20")
+    hidden = get_json(base, root + "/artefacts?type=file-record&q=notes&hide_duplicates=1&limit=20")
+    # notes.txt and notes-copy.txt share an MD5. notes-en.txt is a different file.
+    check("hide duplicates keeps one copy", notes["total"] >= 3 and hidden["total"] == notes["total"] - 1,
+          "%s then %s" % (notes["total"], hidden["total"]))
+    known = get_json(base, root + "/artefacts?type=hash-hit&limit=5")
+    if known["total"]:
+        visible = get_json(base, root + "/artefacts?type=file-record&q=notes.txt&limit=20")
+        unknown = get_json(base, root + "/artefacts?type=file-record&q=notes.txt&hide_known=1&limit=20")
+        check("hide hash-set hits", visible["total"] >= 1 and unknown["total"] == 0, "%s then %s" % (visible["total"], unknown["total"]))
+    carved = get_json(base, root + "/artefacts?carved=1&limit=5")
+    check("carved filter", carved["total"] >= 1, str(carved["total"]))
+    text = first_of(base, case, "text-file")
+    similar = get_json(base, "/api/artefacts/%d/similar" % text["id"])
+    check("similar documents", isinstance(similar.get("artefacts"), list), str(similar)[:200])
+    status, _, body = fetch(base, root + "/export.csv?type=sha512-file")
+    header = body.decode("utf-8-sig").split("\n", 1)[0]
+    check("csv includes sha256 and sha512", status == 200 and "sha256" in header and "sha512" in header, header)
+
+    # IPED-aligned parsers and review filters added for this case.
+    telegram = get_json(base, root + "/artefacts?type=telegram-message&limit=5")
+    check("telegram messages", telegram["total"] >= 2 and any("Bring the ledger tonight" in ((row.get("attributes") or {}).get("body") or row.get("preview_text") or "")
+          for row in telegram["artefacts"]), str(telegram["total"]))
+    language = get_json(base, root + "/artefacts?type=language-file&limit=5")
+    check("language detection", language["total"] >= 1 and any((row.get("attributes") or {}).get("language") == "en"
+          for row in language["artefacts"]), str(language["artefacts"][:1]))
+    edonkey = get_json(base, root + "/artefacts?type=edonkey-file&limit=1")
+    check("edonkey hashes", edonkey["total"] >= 1 and len((edonkey["artefacts"][0].get("attributes") or {}).get("edonkey") or "") == 32,
+          str(edonkey["artefacts"][:1]))
+    pictures = get_json(base, root + "/artefacts?type=image-hash&limit=1")
+    check("picture hashes", pictures["total"] >= 1 and len((pictures["artefacts"][0].get("attributes") or {}).get("dhash") or "") == 16,
+          str(pictures["artefacts"][:1]))
+    if pictures["artefacts"]:
+        similar_pic = get_json(base, "/api/artefacts/%d/similar-image" % pictures["artefacts"][0]["id"])
+        check("similar pictures", isinstance(similar_pic.get("artefacts"), list), str(similar_pic)[:200])
+    usn = get_json(base, root + "/artefacts?type=usn-journal&limit=5")
+    check("usn journal", usn["total"] >= 1 and any("ledger.xlsx" in ((row.get("attributes") or {}).get("file") or row.get("name") or "")
+          for row in usn["artefacts"]), str(usn["artefacts"][:1]))
+    plist = get_json(base, root + "/artefacts?type=plist-file&limit=5")
+    check("property list", plist["total"] >= 1, str(plist["total"]))
+    emule = get_json(base, root + "/artefacts?type=emule-known&limit=5")
+    check("emule known files", emule["total"] >= 1 and any("holiday-archive.zip" in ((row.get("attributes") or {}).get("file") or row.get("name") or "")
+          for row in emule["artefacts"]), str(emule["artefacts"][:1]))
+    ares = get_json(base, root + "/artefacts?type=ares-share&limit=5")
+    check("ares shared files", ares["total"] >= 1 and any("shared-ledger.xlsx" in ((row.get("attributes") or {}).get("file") or row.get("name") or "")
+          for row in ares["artefacts"]), str(ares["artefacts"][:1]))
+    pst = get_json(base, root + "/artefacts?type=pst-mailbox&limit=5")
+    check("pst mailbox store", pst["total"] >= 1, str(pst["total"]))
+    thumbs = get_json(base, root + "/artefacts?type=video-thumb&limit=5")
+    check("video stills", thumbs["total"] >= 1, str(thumbs["total"]))
+    mail_member = get_json(base, root + "/artefacts?q=ledger-march.csv&limit=20")
+    check("expanded mail attachment", any("ledger-march.csv" in (row.get("source_path") or "")
+          and "__expanded__" in (row.get("source_path") or "") for row in mail_member["artefacts"]),
+          str([row.get("source_path") for row in mail_member["artefacts"][:8]]))
+    by_lang = get_json(base, root + "/artefacts?attr_key=language&attr_value=en&limit=20")
+    check("metadata field filter", by_lang["total"] >= 1, str(by_lang["total"]))
+    grouped = get_json(base, root + "/artefacts?group=language&limit=20")
+    check("group by language", grouped["total"] >= 1, str(grouped["total"]))
+    grouped_pic = get_json(base, root + "/artefacts?group=dhash&type=image-hash&limit=20")
+    check("group by picture hash", grouped_pic["total"] >= 1, str(grouped_pic["total"]))
 
     # Several clients at once: eight requests in parallel must all be answered.
     paths = [root + "/graph", root + "/map", root + "/histogram", root + "/export.csv?type=android-sms"] * 2

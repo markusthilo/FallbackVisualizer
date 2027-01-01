@@ -17,11 +17,9 @@ depends=(
 	'bash'
 	'coreutils'
 )
-makedepends=('git' 'gcc' 'make' 'rust' 'gzip' 'sqlite' 'zlib')
+makedepends=('git' 'gcc' 'make' 'gzip' 'sqlite' 'zlib' 'libjpeg-turbo' 'libpng' 'linux-api-headers')
 optdepends=(
 	'sudo: rootful Podman for NBD image export'
-	'fallbackmounter: export logical data from forensic images'
-	'dislocker: export BitLocker partitions'
 )
 provides=('fallbackvisualizer')
 conflicts=('fallbackvisualizer')

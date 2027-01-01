@@ -1,4 +1,4 @@
-.TH FALLBACKVIS 1 "29 December 2026" "FallbackVisualizer 0.1.0" "User Commands"
+.TH FALLBACKVIS 1 "1 January 2027" "FallbackVisualizer 0.1.0" "User Commands"
 .SH NAME
 fallbackvis \- review a processed FallbackVisualizer case in a browser
 .SH SYNOPSIS
@@ -51,6 +51,13 @@ picture, audio, video, PDF, web page, e-mail, table, record, text, or bytes.
 A web page from the evidence is shown without scripts and without access to
 the network.
 The CSV link downloads the filtered list with every decoded field.
+Search uses the PostgreSQL full-text index.
+A regular expression, a size range, carved files, hidden duplicates,
+hidden hash-set hits, and a metadata field can narrow the list.
+The list can be grouped by type, MD5, language, or picture hash.
+Search hits are marked in the text viewer.
+Similar documents are ranked from the extracted text.
+Similar pictures are ranked from their perceptual hashes.
 .PP
 When processing of that case has finished and a
 .B fallbackproc
@@ -72,6 +79,9 @@ If the container image is missing, the starter builds it from the
 installed
 .I Containerfile
 and sources.
+The starter passes the NVIDIA devices into the container only after
+.B fv\-gpu\-check
+finds a GPU available inside Podman.
 .SH OPTIONS
 .TP
 .BR \-p ", " \-\-port " " \fIPORT\fR
@@ -109,7 +119,7 @@ This file must be present before review starts.
 Files/folder tree for review.
 .TP
 .I CASE_FOLDER/<image>/<partition>/export
-Complete FallbackMounter export of that partition.
+Complete image export of that partition.
 .TP
 .I CASE_FOLDER/<image>/<partition>/files.json
 Files/folder tree of that partition.
@@ -118,7 +128,6 @@ Files/folder tree of that partition.
 Processing status of that partition.
 .SH SEE ALSO
 .BR fallbackproc (1),
-.BR fallbackmounter (1),
 .BR podman (1)
 .SH AUTHOR
 Markus Thilo <markus.thilo@proton.me>

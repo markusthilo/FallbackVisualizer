@@ -59,6 +59,27 @@ CREATE TABLE IF NOT EXISTS artefacts (
 ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS work_path TEXT;
 ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS partition TEXT;
 ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS preview_text TEXT;
+ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS sha256 TEXT;
+ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS sha512 TEXT;
+ALTER TABLE artefacts ADD COLUMN IF NOT EXISTS search_tsv tsvector;
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+UPDATE artefacts
+   SET search_tsv = to_tsvector(
+           'simple',
+           coalesce(name, '') || ' ' || coalesce(source_path, '') || ' ' ||
+           coalesce(md5, '') || ' ' || coalesce(sha1, '') || ' ' ||
+           coalesce(sha256, '') || ' ' || coalesce(sha512, '') || ' ' ||
+           coalesce(preview_text, '') || ' ' || coalesce(attributes::text, '')
+       )
+ WHERE search_tsv IS NULL;
+
+CREATE INDEX IF NOT EXISTS artefacts_search
+    ON artefacts USING GIN (search_tsv);
+
+CREATE INDEX IF NOT EXISTS artefacts_preview_trgm
+    ON artefacts USING GIN (preview_text gin_trgm_ops);
 
 CREATE INDEX IF NOT EXISTS artefacts_partition
     ON artefacts (case_id, partition);

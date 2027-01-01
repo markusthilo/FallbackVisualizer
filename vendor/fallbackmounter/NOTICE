@@ -1,0 +1,15 @@
+FallbackMounter image engine
+Copyright (C) 2026 Markus Thilo
+
+These sources are the FallbackMounter image engine, included in
+FallbackVisualizer so the container can probe and export disk images
+without a separate FallbackMounter install.
+
+FallbackMounter is free software under the GNU General Public License,
+version 2 or later. See LICENSE. The combined FallbackVisualizer work
+stays under the GNU General Public License, version 3 or later.
+
+The PRONOM signature file in share/ is licensed under the Open
+Government Licence v3.0. See share/PRONOM-NOTICE.
+
+Third-party libraries under third_party/ keep their own licenses.

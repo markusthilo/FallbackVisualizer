@@ -26,6 +26,8 @@ static int sha256_of(const char *path, char *out, size_t n)
         dup2(fd[1], STDOUT_FILENO);
         close(fd[0]);
         close(fd[1]);
+        if (getenv("FV_GPU") && getenv("FV_GPU")[0] == '1' && access("/usr/bin/fv-hash-gpu", X_OK) == 0)
+            execl("/usr/bin/fv-hash-gpu", "fv-hash-gpu", "sha256", path, (char *)NULL);
         execlp("sha256sum", "sha256sum", path, (char *)NULL);
         _exit(127);
     }
@@ -42,7 +44,13 @@ static int sha256_of(const char *path, char *out, size_t n)
         i++;
     }
     out[i] = '\0';
-    return i == 64 ? 0 : -1;
+    if (i == 64)
+        return 0;
+    if (getenv("FV_GPU") && getenv("FV_GPU")[0] == '1') {
+        unsetenv("FV_GPU");
+        return sha256_of(path, out, n);
+    }
+    return -1;
 }
 
 static int accept(const fv_record *rec)

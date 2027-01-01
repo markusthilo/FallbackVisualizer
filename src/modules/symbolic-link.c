@@ -14,7 +14,7 @@ int main(int argc, char **argv)
         .main_category = "File System",
         .sub_category = "Metadata",
         .artefact_type = "symbolic-link",
-        .description = "Symbolic link recorded by FallbackMounter, with its target.",
+        .description = "Symbolic link recorded by the image exporter, with its target.",
         .version = "1",
         .accept = accept,
     };

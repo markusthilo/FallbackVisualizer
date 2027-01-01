@@ -1,5 +1,7 @@
 #include "fv.h"
 
+#include "categories.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -64,10 +66,13 @@ int fv_module_main(int argc, char **argv, const fv_module *mod)
     cmd = argc > 0 && argv[0] ? argv[0] : mod->artefact_type;
     if (argc == 2 && strcmp(argv[1], "--info") == 0) {
         int first = 1;
+        const char *main_category = NULL;
+        const char *sub_category = NULL;
+        fv_iped_categories(mod->artefact_type, mod->main_category, mod->sub_category, &main_category, &sub_category);
         fputc('{', stdout);
         info_str("name", mod->name ? mod->name : mod->artefact_type, &first);
-        info_str("main_category", mod->main_category, &first);
-        info_str("sub_category", mod->sub_category, &first);
+        info_str("main_category", main_category, &first);
+        info_str("sub_category", sub_category, &first);
         info_str("artefact_type", mod->artefact_type, &first);
         info_str("description", mod->description ? mod->description : "", &first);
         info_str("version", mod->version ? mod->version : "1", &first);

@@ -189,14 +189,49 @@ def artefact_filter(case_id, flt):
         where.append("attributes ? 'from' AND attributes ? 'to'")
     if flt.get("located"):
         where.append("jsonb_typeof(attributes->'latitude') = 'number' AND jsonb_typeof(attributes->'longitude') = 'number'")
-    if flt.get("query"):
+    if flt.get("size_min") is not None:
+        where.append("size >= %s")
+        params.append(flt["size_min"])
+    if flt.get("size_max") is not None:
+        where.append("size <= %s")
+        params.append(flt["size_max"])
+    if flt.get("carved"):
+        where.append("(attributes->>'carved' = 'true' OR volume ILIKE %s)")
+        params.append("%carved%")
+    if flt.get("hide_duplicates"):
         where.append(
-            "(coalesce(name, '') ILIKE %s OR coalesce(source_path, '') ILIKE %s"
-            " OR coalesce(md5, '') ILIKE %s OR coalesce(sha1, '') ILIKE %s"
-            " OR artefact_type ILIKE %s OR coalesce(volume, '') ILIKE %s"
-            " OR coalesce(preview_text, '') ILIKE %s OR attributes::text ILIKE %s)"
+            "(md5 IS NULL OR md5 = '' OR id = ("
+            "SELECT min(a2.id) FROM artefacts a2"
+            " WHERE a2.case_id = artefacts.case_id AND a2.md5 = artefacts.md5"
+            " AND a2.artefact_type = artefacts.artefact_type))"
         )
-        params.extend([_like(flt["query"])] * 8)
+    if flt.get("attr_key") and flt.get("attr_value"):
+        where.append("attributes->>%s ILIKE %s")
+        params.extend([flt["attr_key"], _like(flt["attr_value"])])
+    if flt.get("hide_known"):
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM artefacts k WHERE k.case_id = artefacts.case_id"
+            " AND k.artefact_type = 'hash-hit' AND k.md5 IS NOT NULL AND k.md5 = artefacts.md5)"
+        )
+    if flt.get("query"):
+        query = flt["query"]
+        if flt.get("regex"):
+            where.append(
+                "(coalesce(name, '') ~* %s OR coalesce(source_path, '') ~* %s"
+                " OR coalesce(preview_text, '') ~* %s OR attributes::text ~* %s)"
+            )
+            params.extend([query] * 4)
+        else:
+            where.append(
+                "(search_tsv @@ websearch_to_tsquery('simple', %s)"
+                " OR coalesce(name, '') ILIKE %s OR coalesce(source_path, '') ILIKE %s"
+                " OR coalesce(md5, '') ILIKE %s OR coalesce(sha1, '') ILIKE %s"
+                " OR coalesce(sha256, '') ILIKE %s OR coalesce(sha512, '') ILIKE %s"
+                " OR artefact_type ILIKE %s OR coalesce(volume, '') ILIKE %s"
+                " OR coalesce(preview_text, '') ILIKE %s OR attributes::text ILIKE %s)"
+            )
+            like = _like(query)
+            params.extend([query, like, like, like, like, like, like, like, like, like, like])
     return " AND ".join(where), params
 
 
@@ -210,13 +245,20 @@ ORDERS = {
 
 ROW_COLUMNS = """id, case_id, main_category, sub_category, artefact_type,
                        volume, source_path, name, meta_path, content_path,
-                       size, md5, sha1, mtime, work_path, partition,
+                       size, md5, sha1, sha256, sha512, mtime, work_path, partition,
                        attributes->>'event' AS event"""
 
 
 def list_artefacts(case_id, flt, offset, limit, sort):
     clause, params = artefact_filter(case_id, flt)
     order = ORDERS.get(sort, ORDERS["tree"])
+    group = flt.get("group")
+    if group == "artefact_type":
+        order = "artefact_type, " + order
+    elif group == "md5":
+        order = "md5 NULLS LAST, " + order
+    elif group in ("language", "dhash"):
+        order = "attributes->>'%s', " % group + order
     # The attributes are what a decoder found. They become columns once one artefact type is selected.
     columns = ROW_COLUMNS + (", attributes" if flt.get("type") else "")
     with connect() as conn:
@@ -400,7 +442,7 @@ def export_rows(case_id, flt, sort, limit=200000):
             cur.execute(
                 f"""
                 SELECT id, main_category, sub_category, artefact_type, partition, volume, source_path, name,
-                       size, mtime, md5, sha1, attributes
+                       size, mtime, md5, sha1, sha256, sha512, attributes
                 FROM artefacts
                 WHERE {clause}
                 ORDER BY {order}
@@ -420,7 +462,7 @@ def get_artefact(artefact_id):
                 """
                 SELECT id, case_id, ingest_id, main_category, sub_category, artefact_type,
                        volume, source_path, name, meta_path, content_path,
-                       size, md5, sha1, mtime, attributes, work_path, partition
+                       size, md5, sha1, sha256, sha512, mtime, attributes, work_path, partition
                 FROM artefacts
                 WHERE id = %s
                 """,
@@ -758,3 +800,90 @@ def list_files(case_id, directory, partitions=None):
         "folders": [{"name": name, "count": folders[name]} for name in sorted(folders)],
         "files": files,
     }
+
+
+def _hamming_hex(a, b):
+    try:
+        return bin(int(a, 16) ^ int(b, 16)).count("1")
+    except (TypeError, ValueError):
+        return 64
+
+
+def similar_images(artefact_id, limit=50, max_distance=12):
+    """Pictures whose perceptual hash is close to this one."""
+    row = get_artefact(artefact_id)
+    if not row:
+        return None
+    digest = ((row.get("attributes") or {}).get("dhash") or "").strip().lower()
+    if not digest:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT attributes->>'dhash' AS dhash
+                    FROM artefacts
+                    WHERE case_id = %s AND artefact_type = 'image-hash'
+                      AND source_path = %s AND attributes ? 'dhash'
+                    LIMIT 1
+                    """,
+                    (row["case_id"], row.get("source_path")),
+                )
+                found = cur.fetchone()
+                digest = ((found or {}).get("dhash") or "").strip().lower()
+    if not digest:
+        return {"artefact_id": artefact_id, "artefacts": []}
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, main_category, sub_category, artefact_type, partition, source_path, name,
+                       size, md5, sha1, mtime, attributes
+                FROM artefacts
+                WHERE case_id = %s AND artefact_type = 'image-hash' AND id <> %s
+                  AND attributes ? 'dhash'
+                """,
+                (row["case_id"], artefact_id),
+            )
+            rows = []
+            for item in cur.fetchall():
+                item = adapt(item)
+                other = ((item.get("attributes") or {}).get("dhash") or "").strip().lower()
+                distance = _hamming_hex(digest, other)
+                if distance <= max_distance:
+                    item["score"] = 1 - (distance / 64)
+                    item["distance"] = distance
+                    rows.append(item)
+    rows.sort(key=lambda item: (item.get("distance", 64), item.get("id") or 0))
+    return {"artefact_id": artefact_id, "artefacts": rows[:limit]}
+
+
+def similar_artefacts(artefact_id, limit=50):
+    """Artefacts whose extracted text is close to this one, using trigram similarity."""
+    row = get_artefact(artefact_id)
+    if not row:
+        return None
+    text = ""
+    work = row.get("work_path")
+    if work:
+        path = os.path.join(work, "preview.txt")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read(8000)
+    if not text:
+        return {"artefact_id": artefact_id, "artefacts": []}
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, main_category, sub_category, artefact_type, partition, source_path, name,
+                       size, md5, sha1, mtime, similarity(preview_text, %s) AS score
+                FROM artefacts
+                WHERE case_id = %s AND id <> %s AND preview_text IS NOT NULL AND preview_text <> ''
+                  AND preview_text %% %s
+                ORDER BY score DESC, id
+                LIMIT %s
+                """,
+                (text, row["case_id"], artefact_id, text, limit),
+            )
+            rows = [adapt(item) for item in cur.fetchall()]
+    return {"artefact_id": artefact_id, "artefacts": rows}

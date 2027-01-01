@@ -10,7 +10,8 @@
  * --info prints a single JSON object. --export prints one JSON object per
  * hit, one object per line. DIRECTORY is a FallbackMounter export.
  * --work writes WORKDIR/<artefact-type>/<id>/ with the data needed to
- * visualize that hit later.
+ * visualize that hit later. DIRECTORY may be the current image-tree export
+ * or an older meta/content pair export.
  */
 
 typedef struct fv_record {
@@ -81,7 +82,7 @@ typedef struct fv_module {
     void (*enrich)(const fv_record *rec, fv_attrs *attrs);
     int (*run)(const char *export_root, const struct fv_module *mod);
     /* How the review page shows a hit: image, audio, video, text, pdf, html,
-     * record, table, email, or hex. NULL picks one from the leading bytes. */
+     * record, table, email, chat, or hex. NULL picks one from the leading bytes. */
     const char *view;
 } fv_module;
 
@@ -98,6 +99,8 @@ typedef struct fv_hit {
     long long time;    /* unix seconds of the event this hit describes */
     int has_time;
     int entry;         /* 1 when the hit is an entry from inside the file */
+    const char *main_category; /* IPED category of this hit; the module category when NULL */
+    const char *sub_category;
 } fv_hit;
 
 int fv_module_main(int argc, char **argv, const fv_module *mod);

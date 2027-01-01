@@ -1,4 +1,4 @@
-"""Discover EWF images, export each partition with FallbackMounter, then run modules."""
+"""Discover EWF images and Cellebrite UFDR reports, export each source, then run modules."""
 
 import json
 import os
@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 EWF_HEAD = re.compile(r"\.(e01|ex01|s01)$", re.IGNORECASE)
 EWF_SUFFIX = re.compile(r"\.(e\d{2}|ex\d{2}|s\d{2}|e01|ex01|s01)$", re.IGNORECASE)
+UFDR_HEAD = re.compile(r"\.ufdr$", re.IGNORECASE)
 
 
 def env_path(name, fallback):
@@ -29,7 +30,15 @@ def module_dir():
 
 
 def mounter_bin():
-    return env_path("FV_MOUNTER", "fallbackmounter")
+    env = os.environ.get("FV_MOUNTER", "").strip()
+    if env:
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    built = os.path.normpath(os.path.join(here, "..", "..", "build", "fv-export"))
+    for cand in ("/usr/bin/fv-export", built):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "fv-export"
 
 
 def process_bin():
@@ -98,6 +107,9 @@ def is_export(path):
             continue
         if name.startswith("meta-") or "_meta_" in name or name.startswith("span_meta_"):
             return True
+    for name in names:
+        if name.endswith("_info.json") or name in ("files.csv", "files.sqlite"):
+            return True
     return False
 
 
@@ -105,7 +117,16 @@ def is_ewf_head(name):
     return bool(EWF_HEAD.search(name or ""))
 
 
+def is_ufdr(path):
+    name = os.path.basename(path)
+    if os.path.isfile(path) and UFDR_HEAD.search(name or ""):
+        return True
+    return os.path.isdir(path) and os.path.isfile(os.path.join(path, "report.xml"))
+
+
 def is_image(path):
+    if is_ufdr(path):
+        return True
     if not os.path.isfile(path):
         return False
     return is_ewf_head(os.path.basename(path)) or path.lower().endswith(
@@ -115,7 +136,21 @@ def is_image(path):
 
 def image_stem(path):
     name = os.path.basename(path)
+    if UFDR_HEAD.search(name or ""):
+        return UFDR_HEAD.sub("", name) or name
     return EWF_SUFFIX.sub("", name) or name
+
+
+def ufdr_bin():
+    env = os.environ.get("FV_UFDR", "").strip()
+    if env:
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    built = os.path.normpath(os.path.join(here, "..", "..", "build", "fv-ufdr"))
+    for cand in ("/usr/bin/fv-ufdr", built):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "fv-ufdr"
 
 
 def list_modules():
@@ -180,7 +215,7 @@ def _scan_ewf(folder, level, found):
         return
     for name in names:
         path = os.path.join(folder, name)
-        if os.path.isfile(path) and is_ewf_head(name):
+        if (os.path.isfile(path) and (is_ewf_head(name) or UFDR_HEAD.search(name or ""))) or is_ufdr(path):
             found.append(path)
         elif level < 2 and os.path.isdir(path) and not name.startswith("."):
             _scan_ewf(path, level + 1, found)
@@ -209,7 +244,7 @@ def discover_images():
                     "name": os.path.basename(real),
                     "stem": stem,
                     "folder": root,
-                    "size": os.path.getsize(real),
+                    "size": os.path.getsize(real) if os.path.isfile(real) else 0,
                 }
             )
     found.sort(key=lambda item: item["path"])
@@ -217,8 +252,9 @@ def discover_images():
 
 
 def probe_image(path):
+    tool = ufdr_bin() if is_ufdr(path) else mounter_bin()
     proc = subprocess.run(
-        [mounter_bin(), "probe", "-j", path],
+        [tool, "probe", "-j", path],
         capture_output=True,
         text=True,
         timeout=300,
@@ -230,7 +266,7 @@ def probe_image(path):
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        raise RuntimeError("FallbackMounter probe did not return JSON") from exc
+        raise RuntimeError("the image exporter probe did not return JSON") from exc
     volumes = []
     for item in data.get("volumes") or []:
         number = item.get("number")
@@ -259,6 +295,18 @@ def run_export(image, export_dir, options=None):
     if os.path.isdir(export_dir):
         shutil.rmtree(export_dir)
     os.makedirs(export_dir, exist_ok=True)
+    if is_ufdr(image):
+        proc = subprocess.run(
+            [ufdr_bin(), "export", image, export_dir],
+            capture_output=True,
+            text=True,
+            timeout=6 * 3600,
+            check=False,
+        )
+        detail = (proc.stderr or proc.stdout or "").strip()
+        if not is_export(export_dir):
+            raise RuntimeError(detail[-4000:] or "the UFDR reader did not write an export into %s" % export_dir)
+        return export_dir
     cmd = [mounter_bin(), "export"]
     if options.get("no_carving"):
         cmd.append("--no-carving")
@@ -273,13 +321,15 @@ def run_export(image, export_dir, options=None):
     part = options.get("part")
     if part:
         cmd.extend(["-p", "%s,auto" % part])
+    cmd.extend(["--csv", os.path.join(export_dir, "files.csv")])
+    cmd.extend(["--sqlite", os.path.join(export_dir, "files.sqlite")])
     cmd.extend([image, export_dir])
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 3600, check=False)
     detail = (proc.stderr or proc.stdout or "").strip()
     if not is_export(export_dir):
-        raise RuntimeError(detail[-4000:] or "FallbackMounter did not write an export into %s" % export_dir)
+        raise RuntimeError(detail[-4000:] or "the image exporter did not write an export into %s" % export_dir)
     if proc.returncode != 0:
-        sys.stderr.write("fallbackmounter export finished with warnings: %s\n" % detail[-2000:])
+        sys.stderr.write("image export finished with warnings: %s\n" % detail[-2000:])
     return export_dir
 
 
@@ -406,7 +456,7 @@ def process(work, image=None, export_dir=None):
     elif export_dir:
         args.extend(["--export", os.path.realpath(export_dir)])
     else:
-        raise RuntimeError("need an image file or a FallbackMounter export")
+        raise RuntimeError("need an image file or an image export")
     run_processor(args)
     return read_json(os.path.join(work, "case.json"), {"status": "ready"})
 

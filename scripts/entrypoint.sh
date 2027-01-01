@@ -64,6 +64,17 @@ su -s /bin/sh postgres -c "psql -v ON_ERROR_STOP=1 -d fallbackvisualizer -f '$SC
 su -s /bin/sh postgres -c "psql -v ON_ERROR_STOP=1 -d fallbackvisualizer -c \"GRANT ALL ON ALL TABLES IN SCHEMA public TO fv; GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO fv;\""
 su -s /bin/sh postgres -c "psql -v ON_ERROR_STOP=1 -d fallbackvisualizer -c \"UPDATE cases SET status = 'failed' WHERE status = 'running'; UPDATE ingests SET status = 'failed', message = 'interrupted', finished_at = now() WHERE status = 'running';\""
 
+FV_GPU=0
+FV_GPU_NAME=
+if command -v fv-gpu-check >/dev/null 2>&1 && gpu_name=$(fv-gpu-check 2>/dev/null); then
+    FV_GPU=1
+    FV_GPU_NAME=$gpu_name
+    printf 'NVIDIA GPU ready: %s\n' "$FV_GPU_NAME"
+else
+    printf 'NVIDIA GPU not available inside this container; hashing stays on the CPU\n'
+fi
+export FV_GPU FV_GPU_NAME
+
 python3 -m fvweb &
 child=$!
 wait "$child"

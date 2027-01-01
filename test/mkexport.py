@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lay a directory tree out the way a FallbackMounter export is laid out.
+"""Lay a directory tree out the way an image export is laid out.
 
     mkexport.py SOURCE DEST [--fstype ext4] [--volume p1] [--puid fmt/43]
 
